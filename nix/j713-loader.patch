@@ -716,3 +716,60 @@
  }
  
  EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
+diff --git a/src/jump.S b/src/jump.S
+--- a/src/jump.S
++++ b/src/jump.S
+@@ -27,13 +27,51 @@ jump_to_xnu:
+     // sleh.c's emulation instead of running natively against keys nothing else agrees on
+     mov x0, #(1 << 31)
+     msr hcr_el2, x0
++    isb
++    // Apple cores implement VHE only: HCR_EL2.E2H is RES1 and reads back as 1 whatever was
++    // written. CNTHCTL_EL2 and CPTR_EL2 change layout with E2H, so read it back and use the
++    // matching bits; with the non-VHE ones every EL1 CNTP_* access traps to U-Boot's EL2.
++    mrs x9, hcr_el2
+ 
+     // CNTVOFF_EL2 is UNKNOWN out of reset and neither TF-A nor U-Boot clears it,
+     // left alone EL1's virtual counter reads garbage
+     msr cntvoff_el2, xzr
+     mrs x0, cnthctl_el2
+-    orr x0, x0, #3         // EL1PCTEN | EL1PCEN
+-    msr cnthctl_el2, x0
++    tbz x9, #34, 2f
++    orr x0, x0, #(3 << 10) // E2H=1: EL1PCEN (11) | EL1PCTEN (10)
++    b   3f
++2:  orr x0, x0, #3         // E2H=0: EL1PCEN (1) | EL1PCTEN (0)
++3:  msr cnthctl_el2, x0
++
++    // Let EL1 use FP/SIMD, SVE and SME, trace and the activity monitors without
++    // trapping to EL2 (U-Boot's vectors), whatever m1n1 or U-Boot left in CPTR_EL2
++    mrs x0, cptr_el2
++    tbz x9, #34, 4f
++    orr x0, x0, #(3 << 20) // E2H=1: FPEN
++    orr x0, x0, #(3 << 16) //        ZEN
++    orr x0, x0, #(3 << 24) //        SMEN
++    bic x0, x0, #(1 << 28) //        TTA
++    b   5f
++4:  bic x0, x0, #(1 << 10) // E2H=0: TFP
++    bic x0, x0, #(1 << 8)  //        TZ
++    bic x0, x0, #(1 << 12) //        TSM
++    bic x0, x0, #(1 << 20) //        TTA
++5:  bic x0, x0, #(1 << 30) // TAM
++    bic x0, x0, #(1 << 31) // TCPAC
++    msr cptr_el2, x0
++
++    // Debug exceptions, debug/PMU/trace register accesses and SPE stay at EL1 (MDCR_EL2's
++    // layout is the same either way; HPMN and HPME are kept)
++    mrs x0, mdcr_el2
++    bic x0, x0, #(1 << 5)  // TPMCR
++    bic x0, x0, #(1 << 6)  // TPM
++    bic x0, x0, #(1 << 8)  // TDE
++    bic x0, x0, #(1 << 9)  // TDA
++    bic x0, x0, #(1 << 10) // TDOSA
++    bic x0, x0, #(1 << 11) // TDRA
++    bic x0, x0, #(1 << 14) // TPMS
++    bic x0, x0, #(1 << 19) // TTRF
++    msr mdcr_el2, x0
+     isb
+ 
+     mrs x0, sctlr_el2
