@@ -33,6 +33,10 @@ private:
 	volatile uint8_t *aic;
 	uint32_t          numIRQs;
 	uint32_t          numCPUs;
+	bool              aic3;
+	uint32_t          eventOffset;
+	uint32_t          maskSetOffset;
+	uint32_t          maskClearOffset;
 
 	uint32_t
 	read32(uint32_t off) const
@@ -67,7 +71,7 @@ static PDAppleAIC *gAIC;
  * is still starting.
  */
 static bool
-aic_find_registers(IOPhysicalAddress *outPhys, IOByteCount *outSize)
+aic_find_registers(IOPhysicalAddress *outPhys, IOByteCount *outSize, bool *outAIC3, uint32_t *outEvent)
 {
 	IORegistryEntry *armio = IORegistryEntry::fromPath("/arm-io", gIODTPlane);
 	if (armio == NULL) {
@@ -115,6 +119,26 @@ aic_find_registers(IOPhysicalAddress *outPhys, IOByteCount *outSize)
 	}
 	const uint64_t *r = (const uint64_t *)reg->getBytesNoCopy();
 
+	/* The J713 Apple device tree records a 64-bit IACK offset. */
+	OSData *compat = OSDynamicCast(OSData, aicNode->getProperty("compatible"));
+	*outAIC3 = compat && compat->getLength() >= 5 &&
+	    !memcmp(compat->getBytesNoCopy(), "aic,3", 5);
+	*outEvent = kAICEvent;
+	if (*outAIC3) {
+		OSData *ack = OSDynamicCast(OSData, aicNode->getProperty("aic-iack-offset"));
+		uint64_t offset = 0;
+		if (!ack || ack->getLength() != sizeof(offset)) {
+			return false;
+		}
+		memcpy(&offset, ack->getBytesNoCopy(), sizeof(offset));
+		/* J713-specific geometry, corroborated by macOS IORegistry. */
+		if (r[1] != 0x1cc000 || offset != 0x40000) {
+			IOLog("PDAppleAIC: unfamiliar AIC3 register geometry\n");
+			return false;
+		}
+		*outEvent = (uint32_t)offset;
+	}
+
 	*outPhys = (IOPhysicalAddress)(socPhys + r[0]);
 	*outSize = (IOByteCount)r[1];
 	return true;
@@ -126,7 +150,7 @@ PDAppleAIC::initAIC(void)
 	IOPhysicalAddress phys = 0;
 	IOByteCount       size = 0;
 
-	if (!aic_find_registers(&phys, &size)) {
+	if (!aic_find_registers(&phys, &size, &aic3, &eventOffset)) {
 		return false;
 	}
 
@@ -144,27 +168,40 @@ PDAppleAIC::initAIC(void)
 	aic = (volatile uint8_t *)aicMap->getVirtualAddress();
 
 	uint32_t info = read32(kAICInfo);
-	numIRQs = kAICInfoNumIRQ(info);
-	numCPUs = kAICInfoNumCPU(info);
-	if (numIRQs == 0) {
+	if (aic3) {
+		/* J713 has one die and a 4096-entry IRQ configuration bank. */
+		uint32_t maxIRQ = read32(0xc);
+		numIRQs = info & 0xffff;
+		numCPUs = 1; /* First boot keeps routing as configured by firmware. */
+		if ((info & 0x0f000000) || (maxIRQ & 0x0f000000) ||
+		    (maxIRQ & 0xffff) != 4096 || !numIRQs || numIRQs > 4096) {
+			IOLog("PDAppleAIC: unexpected AIC3 capabilities %x %x\n", info, maxIRQ);
+			return false;
+		}
+		maskSetOffset = 0x14400;
+		maskClearOffset = 0x14600;
+	} else {
+		numIRQs = kAICInfoNumIRQ(info);
+		numCPUs = kAICInfoNumCPU(info);
+		maskSetOffset = kAICIntMaskSet(0);
+		maskClearOffset = kAICIntMaskClr(0);
+	}
+	if (!numIRQs) {
 		IOLog("PDAppleAIC: controller reports no interrupt sources (info 0x%x)\n", info);
 		return false;
 	}
 
-	/*
-	 * Mask every source and point them all at CPU 0 before anything can be
-	 * registered. Whatever the booter left enabled is not ours to service.
-	 */
+	/* Mask sources before attaching handlers. Keep firmware AIC3 routing. */
 	for (uint32_t i = 0; i < (numIRQs + 31) / 32; i++) {
-		write32(kAICIntMaskSet(i), ~0u);
+		write32(maskSetOffset + 4 * i, ~0u);
+	}
+	if (!aic3) {
+		for (uint32_t i = 0; i < numIRQs; i++) {
+			write32(kAICTargetCPU(i), 1);
+		}
 	}
 	for (uint32_t i = 0; i < numIRQs; i++) {
-		write32(kAICTargetCPU(i), 1);
-	}
-
-	/* Drain anything already latched; reading the event register acknowledges. */
-	for (uint32_t i = 0; i < numIRQs; i++) {
-		if (kAICEventType(read32(kAICEvent)) == kAICEventTypeSpurious) {
+		if (read32(eventOffset) == 0) {
 			break;
 		}
 	}
@@ -224,8 +261,8 @@ IOReturn
 PDAppleAIC::handleInterrupt(void * /*refCon*/, IOService * /*nub*/, int /*source*/)
 {
 	for (;;) {
-		uint32_t event = read32(kAICEvent);
-		uint32_t type  = kAICEventType(event);
+		uint32_t event = read32(eventOffset);
+		uint32_t type = aic3 ? ((event >> 16) & 0xff) : kAICEventType(event);
 
 		if (type == kAICEventTypeSpurious) {
 			break;
@@ -235,7 +272,7 @@ PDAppleAIC::handleInterrupt(void * /*refCon*/, IOService * /*nub*/, int /*source
 			continue;
 		}
 
-		uint32_t irq = kAICEventNum(event);
+		uint32_t irq = aic3 ? (event & 0xffff) : kAICEventNum(event);
 		if (irq >= numIRQs) {
 			continue;
 		}
@@ -248,6 +285,11 @@ PDAppleAIC::handleInterrupt(void * /*refCon*/, IOService * /*nub*/, int /*source
 		if (!vector->interruptDisabledSoft && vector->interruptRegistered) {
 			vector->handler(vector->target, vector->refCon,
 			    vector->nub, vector->source);
+			/* The AIC3 event read masks the source until EOI. */
+			if (aic3 && !vector->interruptDisabledSoft &&
+			    !vector->interruptDisabledHard && vector->interruptRegistered) {
+				enableVector(irq, vector);
+			}
 		} else {
 			vector->interruptDisabledHard = 1;
 			disableVectorHard(irq, vector);
@@ -278,14 +320,14 @@ void
 PDAppleAIC::disableVectorHard(IOInterruptVectorNumber vectorNumber,
     IOInterruptVector * /*vector*/)
 {
-	write32(kAICIntMaskSet(vectorNumber / 32), 1u << (vectorNumber % 32));
+	write32(maskSetOffset + 4 * (vectorNumber / 32), 1u << (vectorNumber % 32));
 }
 
 void
 PDAppleAIC::enableVector(IOInterruptVectorNumber vectorNumber,
     IOInterruptVector * /*vector*/)
 {
-	write32(kAICIntMaskClr(vectorNumber / 32), 1u << (vectorNumber % 32));
+	write32(maskClearOffset + 4 * (vectorNumber / 32), 1u << (vectorNumber % 32));
 }
 
 bool

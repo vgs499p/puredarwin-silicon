@@ -105,6 +105,57 @@
 .macro PD_EARLY_PUTC
 .endmacro
 #endif
+
+/*
+ * Early framebuffer progress squares for T8132 (x2r10g10b10, depth 30).
+ * Draws a 64x64 block at the bottom left, one column per bootstrap stage,
+ * while still running with the MMU off.  x20 must be the physical boot_args.
+ * Clobbers x9-x15.
+ */
+#if defined(ARM64_BOARD_CONFIG_T8132)
+.macro PD_EARLY_VIDEO_MARK
+	ldr		x9, [x20, #40]			// Video.v_baseAddr (physical | 1)
+	tst		x9, #1
+	b.eq	99f
+	bic		x9, x9, #1
+	cbz		x9, 99f
+	ldr		x10, [x20, #56]			// Video.v_rowBytes
+	ldr		x11, [x20, #64]			// Video.v_width
+	ldr		x12, [x20, #72]			// Video.v_height
+	ldr		x13, [x20, #80]			// Video.v_depth
+	cmp		x13, #30
+	b.ne	99f
+	cbz		x10, 99f
+	cmp		x12, #128
+	b.ls	99f
+	mov		x13, #($0)
+	lsl		x13, x13, #7
+	add		x13, x13, #32			// x = 32 + stage * 128
+	add		x14, x13, #64
+	cmp		x14, x11
+	b.hi	99f
+	lsl		x13, x13, #2			// byte offset within row
+	sub		x12, x12, #96			// y = height - 96
+	mul		x12, x12, x10
+	add		x12, x12, x9
+	add		x12, x12, x13
+	MOV64	x13, $1				// pixel word
+	mov		x14, #64
+88:	mov		x15, #64
+89:	str		w13, [x12], #4
+	subs	x15, x15, #1
+	b.ne	89b
+	add		x12, x12, x10
+	sub		x12, x12, #256
+	subs	x14, x14, #1
+	b.ne	88b
+99:
+.endm
+#else
+.macro PD_EARLY_VIDEO_MARK
+.endm
+#endif
+
 .macro MSR_SCTLR_EL1_X0
 #if defined(KERNEL_INTEGRITY_KTRR)
 	mov		x1, lr
@@ -262,7 +313,7 @@ LEXT(ResetHandlerData)
 	.globl EXT(_start)
 LEXT(_start)
 	ARM64_PROLOG
-#if defined(ARM64_BOARD_CONFIG_T8103)
+#if defined(ARM64_BOARD_CONFIG_T8103) || defined(ARM64_BOARD_CONFIG_T8132)
 	// entered at EL2 (darwin-vm, like iBoot): run there as a VHE host, so the _EL1
 	// registers this kernel uses (TTBR1, SCTLR, VBAR, the CNTV timer) are the EL2 ones
 	// and user space is the host's EL0; keeps x0 (boot_args)
@@ -616,6 +667,7 @@ LEXT(start_first_cpu)
 
 	mov		x20, x0
 	mov		x21, #0
+	PD_EARLY_VIDEO_MARK 0, 0x3FF00000		// K/entry: red
 
 	// Set low reset vector before attempting any loads
 	adrp	x0, EXT(LowExceptionVectorBase)@page
@@ -676,6 +728,7 @@ LEXT(start_first_cpu)
 	 */
 
 	PD_EARLY_PUTC 0x31						// 1: boot args and stacks set up
+	PD_EARLY_VIDEO_MARK 1, 0x3FF7FC00		// 1: orange
 	// Invalidate all entries in the bootstrap page tables
 	mov		x0, #(ARM_TTE_EMPTY)				// Load invalid entry template
 	mov		x1, x25								// Start at V=P pagetable root
@@ -767,6 +820,55 @@ Lkernelcache_base_found:
 	/* Ensure TTEs are visible */
 	dsb		ish
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	/*
+	 * T8132 early diagnostics: add the GOP framebuffer's L2 blocks to the V=P
+	 * table as device memory, and save its geometry, so progress markers can
+	 * still be drawn once the MMU is on.  The V=P L2 table is the first L2 page
+	 * allocated by create_bootstrap_mapping (bootstrap_pagetables + 2 pages).
+	 */
+	ldr		x9, [x20, #40]			// Video.v_baseAddr (phys | 1)
+	tst		x9, #1
+	b.eq	9f
+	bic		x9, x9, #1
+	cbz		x9, 9f
+	ldr		x10, [x20, #56]			// rowBytes
+	ldr		x11, [x20, #72]			// height
+	mul		x11, x10, x11			// framebuffer bytes
+	cbz		x11, 9f
+	adrp	x12, EXT(pd_early_fb_base)@page
+	add		x12, x12, EXT(pd_early_fb_base)@pageoff
+	str		x9, [x12, #0]			// base
+	str		x10, [x12, #8]			// rowBytes
+	ldr		x13, [x20, #64]			// width
+	str		x13, [x12, #16]
+	ldr		x13, [x20, #72]			// height
+	str		x13, [x12, #24]
+	ldr		x13, [x20, #80]			// depth
+	str		x13, [x12, #32]
+	add		x12, x25, PGBYTES		// skip V=P L1
+	add		x12, x12, PGBYTES		// V=P L2 table
+	and		x13, x9, #(ARM_TT_L2_INDEX_MASK)
+	lsr		x13, x13, #(ARM_TT_L2_SHIFT)
+	lsl		x13, x13, #(TTE_SHIFT)
+	add		x13, x12, x13			// first L2 entry
+	add		x11, x9, x11
+	sub		x11, x11, #1
+	and		x11, x11, #(ARM_TT_L2_INDEX_MASK)
+	lsr		x11, x11, #(ARM_TT_L2_SHIFT)
+	lsl		x11, x11, #(TTE_SHIFT)
+	add		x11, x12, x11			// last L2 entry
+	MOV64	x14, (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_NX | ARM_TTE_BLOCK_PNX)
+	and		x15, x9, #(ARM_TTE_BLOCK_L2_MASK)
+	MOV64	x16, ARM_TT_L2_SIZE
+8:	orr		x12, x14, x15
+	str		x12, [x13], #(1 << TTE_SHIFT)
+	add		x15, x15, x16
+	cmp		x13, x11
+	b.ls		8b
+	dsb		ish
+9:
+#endif
 
 #ifdef PD_EARLY_GENI_UART_PHYS
 	/* the first 32MB, the uart among them, as device memory in V=P L2 entry 0 (dram starts at 2GB, so it is free) */
@@ -776,6 +878,7 @@ Lkernelcache_base_found:
 	dsb		ish
 #endif
 	PD_EARLY_PUTC 0x32						// 2: bootstrap mappings built
+	PD_EARLY_VIDEO_MARK 2, 0x3FFFFC00		// 2: yellow
 	b		common_start
 
 /*
@@ -803,6 +906,7 @@ common_start:
 #endif
 
 	PD_EARLY_PUTC 0x33						// 3: translation setup next
+	PD_EARLY_VIDEO_MARK 3, 0x000FFC00		// 3: green
 	// Set the translation control register.
 	MOV64	x1, TCR_EL1_BOOT
 	MSR_TCR_EL1_X1
@@ -873,6 +977,7 @@ common_start:
 	 */
 
 	PD_EARLY_PUTC 0x34						// 4: TTBRs, MAIR and the TLB invalidate done
+	PD_EARLY_VIDEO_MARK 4, 0x000FFFFF		// 4: cyan
 	cbz		x21, 1f
 	adrp	x0, EXT(cpu_ttep)@page
 	add		x0, x0, EXT(cpu_ttep)@pageoff
@@ -902,10 +1007,12 @@ common_start:
 #endif /* HAS_APPLE_PAC */
 
 	PD_EARLY_PUTC 0x4d						// M: the MMU goes on next
+	PD_EARLY_VIDEO_MARK 5, 0x000003FF		// M: blue (next step is MMU enable)
 	// Enable caches, MMU, ROP and JOP
 	MOV64   x0, SCTLR_EL1_DEFAULT
 	MSR_SCTLR_EL1_X0
 	isb		sy
+	PD_EARLY_VIDEO_MARK 6, 0x3FFFFFFF		// MMU on (white)
 
 	/* Progress marker: translation is on and this page is still V=P mapped */
 	adrp	x9, EXT(pd_smp_marker)@page
@@ -914,6 +1021,7 @@ common_start:
 	str		w10, [x9]
 	dsb		sy
 	PD_EARLY_PUTC 0x6d						// m: the MMU is on
+	PD_EARLY_VIDEO_MARK 7, 0x3FFFFFFF		// post-MMU stores work (white)
 
 #if !VMAPPLE
 	MOV64	x1, SCTLR_EL1_DEFAULT
@@ -976,6 +1084,7 @@ common_start:
 	mov	lr, x21
 #endif
 
+	PD_EARLY_VIDEO_MARK 8, 0x3FFFFFFF		// about to return to arm_init (white)
 	// Return to arm_init()
 	ret
 

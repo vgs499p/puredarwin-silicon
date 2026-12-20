@@ -612,11 +612,9 @@ pte_set_wired(pmap_t pmap, pt_entry_t *ptep, boolean_t wired)
 #if HAS_FEAT_XS
 
 static inline bool
-pte_is_xs(const pt_attr_t *pt_attr, pt_entry_t pte)
+pte_is_xs(__unused const pt_attr_t *pt_attr, pt_entry_t pte)
 {
-	if (__improbable(pt_attr->stage2)) {
-		return false;
-	}
+	/* The non-SPTM pmap creates only stage-1 page tables. */
 	switch (ARM_PTE_EXTRACT_ATTRINDX(pte)) {
 	case CACHE_ATTRINDX_DISABLE_XS:
 	case CACHE_ATTRINDX_POSTED_COMBINED_REORDERED_XS:

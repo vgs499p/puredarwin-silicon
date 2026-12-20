@@ -353,6 +353,57 @@ arm_auxkc_init(void *mh, void *base)
 uint64_t pd_early_uart_base = PD_EARLY_GENI_UART_PHYS;
 #endif
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+#include <console/video_console.h>
+extern struct vc_info vinfo;
+
+// written by start.s's bootstrap mapping code while the MMU is still off
+volatile uint64_t pd_early_fb_base;
+volatile uint64_t pd_early_fb_stride;
+volatile uint64_t pd_early_fb_width;
+volatile uint64_t pd_early_fb_height;
+volatile uint64_t pd_early_fb_depth;
+
+/*
+ * Post-MMU early progress marker: draws a 64x64 white block in the bottom row
+ * (stages 6..19) or the row above it (stages 20..39), at 128-pixel spacing,
+ * using the framebuffer identity mapping added to the bootstrap V=P tables.
+ * After PE_create_console, use the mapped console framebuffer.
+ */
+void pd_early_video_mark(unsigned int stage);
+
+void
+pd_early_video_mark(unsigned int stage)
+{
+	uint64_t base = pd_early_fb_base;
+	uint64_t stride = pd_early_fb_stride;
+	uint64_t width = pd_early_fb_width;
+	uint64_t height = pd_early_fb_height;
+
+	if (pd_early_fb_depth != 30 || base == 0 || stride == 0 || width < 128) {
+		return;
+	}
+	unsigned int col = stage % 20;
+	unsigned int row = stage / 20;
+	uint64_t x = 32 + (uint64_t)col * 128;
+	uint64_t y = height - 96 - (uint64_t)row * 96;
+	if (x + 64 > width || y > height || height - y < 64) {
+		return;
+	}
+	volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)(base + y * stride + x * 4);
+	uint64_t words = stride / 4;
+	for (unsigned int r = 0; r < 64; r++) {
+		volatile uint32_t *q = p + (uint64_t)r * words;
+		for (unsigned int c = 0; c < 64; c++) {
+			q[c] = 0x3FFFFFFFu;
+		}
+	}
+	__asm__ volatile("dsb sy" ::: "memory");
+}
+#else
+#define pd_early_video_mark(stage) do { } while (0)
+#endif
+
 __startup_func
 void
 arm_init(
@@ -365,7 +416,9 @@ arm_init(
 	DTEntry chosen = NULL;
 	unsigned int dt_entry_size = 0;
 
+	pd_early_video_mark(9);
 	arm_slide_rebase_and_sign_image();
+	pd_early_video_mark(10);
 
 #if defined(SUN50I)
 	// start.s left VBAR on its early fault handler at a physical address, reachable only
@@ -377,6 +430,7 @@ arm_init(
 #endif
 
 	arm_static_if_init(args);
+	pd_early_video_mark(11);
 
 	/* If kernel integrity is supported, use a constant copy of the boot args. */
 	const_boot_args = *args;
@@ -387,6 +441,7 @@ arm_init(
 #endif /* APPLEVIRTUALPLATFORM */
 
 	cpu_data_init(&BootCpuData);
+	pd_early_video_mark(12);
 #if defined(HAS_APPLE_PAC)
 	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
 	BootCpuData.rop_key = ml_default_rop_pid();
@@ -394,14 +449,20 @@ arm_init(
 #endif /* defined(HAS_APPLE_PAC) */
 
 	PE_init_platform(FALSE, args); /* Get platform expert set up */
+	pd_early_video_mark(13);
 
 #if __arm64__
 	configure_timer_apple_regs();
+	pd_early_video_mark(24);
 	wfe_timeout_configure();
+	pd_early_video_mark(25);
 	wfe_timeout_init();
+	pd_early_video_mark(26);
 
 	configure_misc_apple_boot_args();
+	pd_early_video_mark(27);
 	configure_misc_apple_regs(true);
+	pd_early_video_mark(14);
 
 #if HAS_UPSI_FAILURE_INJECTION
 	/* UPSI (Universal Panic and Stall Injection) Logic
@@ -481,6 +542,7 @@ arm_init(
 		arm_sme_init(true);
 	}
 #endif
+	pd_early_video_mark(15);
 
 	ml_parse_cpu_topology();
 
@@ -513,21 +575,28 @@ arm_init(
 	 * preemption level is not really meaningful for the bootstrap thread.
 	 */
 	thread->machine.preemption_count = 0;
+	pd_early_video_mark(16);
 	cpu_bootstrap();
+	pd_early_video_mark(17);
 
 	rtclock_early_init();
+	pd_early_video_mark(18);
 
 	kernel_debug_string_early("kernel_startup_bootstrap");
 	kernel_startup_bootstrap();
+	pd_early_video_mark(19);
 
 	/*
 	 * Initialize the timer callout world
 	 */
 	timer_call_init();
+	pd_early_video_mark(20);
 
 	cpu_init();
+	pd_early_video_mark(21);
 
 	processor_bootstrap();
+	pd_early_video_mark(22);
 
 	if (PE_parse_boot_argn("maxmem", &maxmem, sizeof(maxmem))) {
 		xmaxmem = (uint64_t) maxmem * (1024 * 1024);
@@ -593,6 +662,7 @@ arm_init(
 	gDramSize = *dram_size;
 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
 
+	pd_early_video_mark(23);
 	arm_vm_init(xmaxmem, args);
 #ifdef PD_EARLY_GENI_UART_PHYS
 	pd_early_uart_base = ml_io_map(PD_EARLY_GENI_UART_PHYS, 0x4000);
@@ -652,9 +722,21 @@ arm_init(
 		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
 	}
 	PE_create_console();
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	/* The bootstrap identity map has gone away. Use the console mapping
+	 * only if it covers the same framebuffer with the same geometry. */
+	pd_early_fb_base = 0;
+	if (vinfo.v_physaddr == (args->Video.v_baseAddr & ~3ULL) &&
+	    vinfo.v_rowbytes == pd_early_fb_stride &&
+	    vinfo.v_width == pd_early_fb_width && vinfo.v_height == pd_early_fb_height) {
+		pd_early_fb_base = vinfo.v_baseaddr;
+	}
+	pd_early_video_mark(49);
+#endif
 
 	/* setup console output */
 	PE_init_printf(FALSE);
+	pd_early_video_mark(50);
 
 #if __arm64__
 #if DEBUG
@@ -663,11 +745,14 @@ arm_init(
 #endif
 
 	cpu_machine_idle_init(TRUE);
+	pd_early_video_mark(51);
 
 	PE_init_platform(TRUE, &BootCpuData);
+	pd_early_video_mark(52);
 
 	/* Initialize the debug infrastructure system-wide and on the local core. */
 	pe_arm_debug_init_early(&BootCpuData);
+	pd_early_video_mark(53);
 
 #if __arm64__
 	extern bool cpu_config_correct;
@@ -676,6 +761,7 @@ arm_init(
 	}
 
 	ml_map_cpu_pio();
+	pd_early_video_mark(54);
 
 #if APPLE_ARM64_ARCH_FAMILY
 	configure_late_apple_regs(true);
@@ -684,6 +770,7 @@ arm_init(
 #endif
 
 	cpu_timebase_init(TRUE);
+	pd_early_video_mark(55);
 
 #if KPERF
 	/* kptimer_curcpu_up() must be called after cpu_timebase_init */
@@ -691,11 +778,14 @@ arm_init(
 #endif /* KPERF */
 
 	PE_init_cpu();
+	pd_early_video_mark(56);
 #if __arm64__
 	apt_msg_init();
 	apt_msg_init_cpu();
+	pd_early_video_mark(57);
 #endif
 	fiq_context_init(TRUE);
+	pd_early_video_mark(58);
 
 
 #if HIBERNATION
@@ -714,6 +804,7 @@ arm_init(
 	 * against string vulnerabilities
 	 */
 	__stack_chk_guard &= ~(0xFFULL << 8);
+	pd_early_video_mark(59);
 	machine_startup(args);
 }
 

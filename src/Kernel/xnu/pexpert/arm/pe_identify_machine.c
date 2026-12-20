@@ -229,6 +229,10 @@ pe_arm_map_interrupt_controller(void)
 		gTimerBase = ml_io_map(soc_phys + *reg_prop, *(reg_prop + 1));
 		kprintf("pe_arm_map_interrupt_controller: gTimerBase: 0x%lx\n", (unsigned long)gTimerBase);
 	}
+	#if defined(ARM64_BOARD_CONFIG_T8132)
+	/* The architectural timer needs no separate MMIO timer node. */
+	return 1;
+#endif
 	if (gTimerBase == 0) {
 		kprintf("pe_arm_map_interrupt_controller: failed to find the timer.\n");
 		return 0;

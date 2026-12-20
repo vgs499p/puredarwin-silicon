@@ -35,6 +35,7 @@
 #include <arm/cpu_data_internal.h>
 #include <arm64/proc_reg.h>
 #include <kern/lock_rw.h>
+#include <kern/startup.h>
 #include <vm/vm_page.h>
 
 #include <libkern/section_keywords.h>
@@ -458,6 +459,13 @@ arm_mvfp_info(void)
 }
 
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+extern void pd_early_video_mark(unsigned int stage);
+#define PD_CACHE_MARK(stage) do { if (startup_phase < STARTUP_SUB_KPRINTF) pd_early_video_mark(stage); } while (0)
+#else
+#define PD_CACHE_MARK(stage) do { } while (0)
+#endif
+
 void
 do_cacheid(void)
 {
@@ -470,9 +478,21 @@ do_cacheid(void)
 	 * We only need to parse cache geometry parameters once per cluster type.
 	 * Skip this if some other core of the same type has already parsed them.
 	 */
-	cluster_type_t cluster_type = ml_get_topology_info()->cpus[ml_get_cpu_number_local()].cluster_type;
+	PD_CACHE_MARK(35);
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	/* The boot CPU was already identified by the device tree and installed
+	 * in BootCpuData. Reuse its logical identity during bootstrap, before
+	 * the physical affinity lookup is needed for other processors. */
+	unsigned int logical_cpu = startup_phase < STARTUP_SUB_KPRINTF ?
+	    (unsigned int)ml_get_boot_cpu_number() : ml_get_cpu_number_local();
+#else
+	unsigned int logical_cpu = ml_get_cpu_number_local();
+#endif
+	cluster_type_t cluster_type = ml_get_topology_info()->cpus[logical_cpu].cluster_type;
+	PD_CACHE_MARK(36);
 	uint8_t prev_cpuid_cache_info_bitmap = os_atomic_or_orig(&cpuid_cache_info_bitmap,
 	    (uint8_t)(1 << cluster_type), acq_rel);
+	PD_CACHE_MARK(37);
 	if (prev_cpuid_cache_info_bitmap & (1 << cluster_type)) {
 		return;
 	}
@@ -480,6 +500,7 @@ do_cacheid(void)
 	cache_info_t *cpuid_cache_info_p = &cpuid_cache_info[cluster_type];
 
 	arm_cache_clidr_info.value = machine_read_clidr();
+	PD_CACHE_MARK(38);
 
 
 	/*
@@ -493,11 +514,15 @@ do_cacheid(void)
 	/* Select L1 data/unified cache */
 
 	machine_write_csselr(CSSELR_L1, CSSELR_DATA_UNIFIED);
+	PD_CACHE_MARK(39);
 	ccsidr = machine_read_ccsidr();
+	PD_CACHE_MARK(40);
 	geom = arm_cache_geometry(ccsidr);
+	PD_CACHE_MARK(41);
 	/* the cache type field is gone with FEAT_CCIDX, its bits belong to Associativity */
 	arm_cache_ccsidr_info.value = (__builtin_arm_rsr64("ID_AA64MMFR2_EL1") & ID_AA64MMFR2_EL1_CCIDX_MASK) ? 0 : (uint32_t)ccsidr;
 
+	PD_CACHE_MARK(42);
 	cpuid_cache_info_p->c_unified = (arm_cache_clidr_info.bits.Ctype1 == 0x4) ? 1 : 0;
 
 	switch (arm_cache_ccsidr_info.bits.c_type) {
@@ -537,7 +562,9 @@ do_cacheid(void)
 			/* Select L2 data cache */
 			machine_write_csselr(CSSELR_L2, CSSELR_DATA_UNIFIED);
 		}
+		PD_CACHE_MARK(43);
 		geom = arm_cache_geometry(machine_read_ccsidr());
+		PD_CACHE_MARK(44);
 
 		cpuid_cache_info_p->c_linesz = geom.linesz;
 		cpuid_cache_info_p->c_assoc = geom.assoc;
@@ -568,13 +595,16 @@ do_cacheid(void)
 		cpuid_cache_info_p->c_bulksize_op = cpuid_cache_info_p->c_dsize;
 	}
 
+	PD_CACHE_MARK(45);
 	if (cpuid_cache_info_p->c_unified == 0) {
 		machine_write_csselr(CSSELR_L1, CSSELR_INSTR);
+		PD_CACHE_MARK(46);
 		geom = arm_cache_geometry(machine_read_ccsidr());
 		/* I cache size */
 		cpuid_cache_info_p->c_isize = geom.nsets * geom.linesz * geom.assoc;
 	}
 
+	PD_CACHE_MARK(47);
 	if (cpuid_cache_info_p == cpuid_cache_info_boot_cpu) {
 		cpuid_cache_info_p->c_valid = true;
 	} else {
@@ -582,6 +612,7 @@ do_cacheid(void)
 		thread_wakeup((event_t)&cpuid_cache_info_p->c_valid);
 	}
 
+	PD_CACHE_MARK(48);
 	kprintf("%s() - %u bytes %s cache (I:%u D:%u (%s)), %u-way assoc, %u bytes/line\n",
 	    __FUNCTION__,
 	    cpuid_cache_info_p->c_dsize + cpuid_cache_info_p->c_isize,

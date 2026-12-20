@@ -511,6 +511,10 @@ user_timebase_type(void)
 #endif
 }
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+extern void pd_early_video_mark(unsigned int stage);
+#endif
+
 void
 machine_startup(__unused boot_args * args)
 {
@@ -522,6 +526,9 @@ machine_startup(__unused boot_args * args)
 
 
 	machine_conf();
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	pd_early_video_mark(62);
+#endif
 
 
 	/*
@@ -2532,6 +2539,11 @@ ml_set_decrementer(uint32_t dec_value)
 		cdp->cpu_set_decrementer_func(dec_value);
 	} else {
 		__builtin_arm_wsr64(KERNEL_CNTV_TVAL_EL0, (uint64_t)dec_value);
+#if defined(ARM64_BOARD_CONFIG_T8132) && !HAS_APPLE_GENERIC_TIMER
+		/* Arm the timer only after installing a valid deadline. */
+		__builtin_arm_wsr64(KERNEL_CNTV_CTL_EL0, CNTV_CTL_EL0_ENABLE);
+		__builtin_arm_isb(ISB_SY);
+#endif
 	}
 }
 
@@ -2772,6 +2784,19 @@ fiq_context_init(boolean_t enable_fiq __unused)
 {
 	/* Interrupts still disabled. */
 	assert(ml_get_interrupts_enabled() == FALSE);
+#if defined(ARM64_BOARD_CONFIG_T8132) && !HAS_APPLE_GENERIC_TIMER
+	/* On cold boot the firmware comparator can already be expired.
+	 * rtclock_init will program the first deadline via ml_set_decrementer. */
+	if (getCpuDatap() == &BootCpuData && startup_phase < STARTUP_SUB_EARLY_BOOT) {
+		__builtin_arm_wsr64(KERNEL_CNTV_CTL_EL0, CNTV_CTL_EL0_IMASKED);
+		__builtin_arm_isb(ISB_SY);
+		pd_early_video_mark(60);
+		__builtin_arm_wsr64("CNTP_CTL_EL0", CNTP_CTL_EL0_IMASKED);
+		__builtin_arm_isb(ISB_SY);
+		pd_early_video_mark(61);
+		return;
+	}
+#endif
 	_enable_virtual_timer();
 }
 

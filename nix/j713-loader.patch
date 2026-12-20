@@ -1,0 +1,718 @@
+--- a/include/console.h
++++ b/include/console.h
+@@ -6,5 +6,9 @@
+ VOID log_info(CONST CHAR16 *fmt, ...);
+ VOID log_error(CONST CHAR16 *fmt, ...);
+ VOID log_screen_quiet(VOID);
++#ifdef XNU_LOADER_J713
++VOID log_disk_begin(AppContext *ctx);
++VOID log_disk_end(VOID);
++#endif
+ 
+ #endif
+\ No newline at end of file
+--- a/include/fdt_board.h
++++ b/include/fdt_board.h
+@@ -14,6 +14,8 @@
+ typedef struct {
+   BOOLEAN from_fdt;
+   BOOLEAN is_qemu_virt;
++  BOOLEAN is_j713;
++  UINT64 aic_base, aic_size, aic_event;
+   BOOLEAN has_pci_ecam;
+   // the host bridge's config space from the fdt, zero when the tree did not give one
+   UINT64 pci_ecam_base, pci_ecam_size;
+--- a/src/app.c
++++ b/src/app.c
+@@ -74,6 +74,10 @@
+   ctx->rt = st->RuntimeServices;
+ 
+   InitializeLib(image, st);
++#ifdef XNU_LOADER_J713
++  log_disk_begin(ctx);
++  log_info(L"PureDarwin J713 loader started\r\n");
++#endif
+ 
+ #if defined(__aarch64__) || defined(__riscv)
+   // board.dtb goes in before fdt_board_parse reads the tree, logged once serial is up
+@@ -83,8 +87,17 @@
+ 
+ #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
+   // the console and the rest of the board come from the firmware's device tree, else the build's defaults
+-  fdt_board_parse(fdt_board_find(st));
++  BOOLEAN board_ok = fdt_board_parse(fdt_board_find(st));
++#ifdef XNU_LOADER_J713
++  if (!board_ok || !g_board.is_j713) {
++    log_error(L"PureDarwin requires the J713/T8132 firmware FDT with AIC3\r\n");
++    log_disk_end();
++    return EFI_UNSUPPORTED;
++  }
++#else
++  (void)board_ok;
+ #endif
++#endif
+ 
+   // serial comes up before any logging so it captures the whole boot on real hardware
+   serial_init();
+--- a/src/boot.c
++++ b/src/boot.c
+@@ -97,6 +97,17 @@
+   state->memory_map_buf.size = 0;
+   state->memory_map_buf.pages = 0;
+ 
++#ifdef XNU_LOADER_J713
++  // Directly acquire the map in a full-width firmware allocation. The
++  // legacy 32-bit map pointer is not part of arm64_boot_args.
++  status = boot_refresh_memory_map(ctx, state);
++  if (!EFI_ERROR(status))
++    log_info(L"J713 memory map: phys=0x%lx size=%lu descriptor=%lu\r\n",
++             state->memory_map_buf.phys, (UINT64)state->memory_map_size,
++             (UINT64)state->descriptor_size);
++  return status;
++#endif
++
+   map_size = 0;
+   tmp_map = NULL;
+   key = 0;
+@@ -177,7 +188,11 @@
+ 
+     if (state->memory_map_buf.ptr == NULL) {
+       LowMemBuffer new_buf;
++#ifdef XNU_LOADER_J713
++      status = lowmem_alloc_pages(ctx, EFI_PAGE_SIZE * 16, EfiLoaderData, &new_buf);
++#else
+       status = lowmem_alloc_pages(ctx, EFI_PAGE_SIZE * 4, EfiLoaderData, &new_buf);
++#endif
+       if (EFI_ERROR(status))
+         return status;
+       state->memory_map_buf = new_buf;
+@@ -578,8 +593,51 @@
+   return EFI_SUCCESS;
+ }
+ 
+-// find the GOP and settle on a linear mode, found stays FALSE when there is no usable display
+-// XNU boots on serial with v_display zeroed, and only the probe is shared with arm64's wider Boot_Video
++// what XNU's arm64 video console can drive: 8-bit RGBX/BGRX, or the M4 panel's 30-bit
++// x2r10g10b10 layout that U-Boot reports as EFI PixelBitMask with exactly these masks
++static BOOLEAN boot_gop_mode_supported(
++    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi,
++    UINT8 *depth)
++{
++  if (!mi || !mi->HorizontalResolution || !mi->VerticalResolution ||
++      mi->PixelsPerScanLine < mi->HorizontalResolution)
++    return FALSE;
++
++  if (mi->PixelFormat == PixelRedGreenBlueReserved8BitPerColor ||
++      mi->PixelFormat == PixelBlueGreenRedReserved8BitPerColor) {
++    if (depth)
++      *depth = 32;
++    return TRUE;
++  }
++
++#if defined(__aarch64__)
++  if (mi->PixelFormat == PixelBitMask &&
++      mi->PixelInformation.RedMask   == 0x3FF00000U &&
++      mi->PixelInformation.GreenMask == 0x000FFC00U &&
++      mi->PixelInformation.BlueMask  == 0x000003FFU) {
++    if (depth)
++      *depth = 30;
++    return TRUE;
++  }
++#endif
++
++  return FALSE;
++}
++
++static VOID boot_gop_log_mode(UINT32 tag, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi) {
++  if (!mi) {
++    log_info(L"boot_probe_video: GOP %u has no mode info\r\n", tag);
++    return;
++  }
++  log_info(L"boot_probe_video: GOP %u: %ux%u pitch=%u fmt=%u masks=%08x/%08x/%08x/%08x\r\n",
++           tag, mi->HorizontalResolution, mi->VerticalResolution, mi->PixelsPerScanLine,
++           (UINT32)mi->PixelFormat, mi->PixelInformation.RedMask,
++           mi->PixelInformation.GreenMask, mi->PixelInformation.BlueMask,
++           mi->PixelInformation.ReservedMask);
++}
++
++// find the GOP and settle on a mode the XNU video console can render, found stays FALSE
++// when there is no usable display so XNU falls back to serial
+ static EFI_STATUS boot_probe_video(
+     AppContext *ctx,
+     const CHAR8 *cmdline,
+@@ -606,73 +664,86 @@
+     return EFI_SUCCESS;
+   }
+ 
+-  // XNU needs a linear framebuffer: keep the current mode if it is RGBX(0)/BGRX(1)
+-  // otherwise switch to the highest-resolution linear mode
+-  {
+-    EFI_GRAPHICS_PIXEL_FORMAT curfmt = gop->Mode->Info->PixelFormat;
+-    BOOLEAN cur_linear =
+-        (curfmt == PixelRedGreenBlueReserved8BitPerColor ||
+-         curfmt == PixelBlueGreenRedReserved8BitPerColor);
++  log_info(L"boot_probe_video: GOP current=%u max=%u fb=0x%lx fb_size=0x%lx\r\n",
++           gop->Mode->Mode, gop->Mode->MaxMode, gop->Mode->FrameBufferBase,
++           gop->Mode->FrameBufferSize);
++  boot_gop_log_mode(gop->Mode->Mode, gop->Mode->Info);
+ 
+-    if (!cur_linear) {
++  // keep the current mode when XNU can render it, otherwise switch to the highest-resolution
++  // supported mode (a 30-bit PixelBitMask is what U-Boot gives for the M4 panel's x2r10g10b10)
++  UINT8 depth = 0;
++  if (!boot_gop_mode_supported(gop->Mode->Info, &depth)) {
++    for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
++      EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi = NULL;
++      UINTN misz = 0;
++      if (!EFI_ERROR(uefi_call_wrapper(gop->QueryMode, 4, gop, m, &misz, &mi)) && mi) {
++        boot_gop_log_mode(m, mi);
++        uefi_call_wrapper(ctx->bs->FreePool, 1, mi);
++      } else {
++        log_info(L"boot_probe_video: GOP %u: QueryMode failed\r\n", m);
++      }
++    }
++
+ #if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
+-      return EFI_SUCCESS;  // the panel keeps the mode the firmware chose
++    log_info(L"boot_probe_video: no supported mode, leaving the panel as firmware set it\r\n");
++    return EFI_SUCCESS;
+ #else
+-      UINT32 best_mode = gop->Mode->MaxMode; // sentinel = none found
+-      UINT64 best_px   = 0;
+-      for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
+-        EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi = NULL;
+-        UINTN misz = 0;
+-        if (EFI_ERROR(uefi_call_wrapper(gop->QueryMode, 4, gop, m, &misz, &mi)) || !mi)
+-          continue;
+-        if (mi->PixelFormat != PixelRedGreenBlueReserved8BitPerColor &&
+-            mi->PixelFormat != PixelBlueGreenRedReserved8BitPerColor)
+-          continue;
++    UINT32 best_mode = gop->Mode->MaxMode; // sentinel = none found
++    UINT8  best_depth = 0;
++    UINT64 best_px = 0;
++    for (UINT32 m = 0; m < gop->Mode->MaxMode; m++) {
++      EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *mi = NULL;
++      UINTN misz = 0;
++      UINT8 mdepth = 0;
++      if (EFI_ERROR(uefi_call_wrapper(gop->QueryMode, 4, gop, m, &misz, &mi)) || !mi)
++        continue;
++      if (boot_gop_mode_supported(mi, &mdepth)) {
+         UINT64 px = (UINT64)mi->HorizontalResolution * mi->VerticalResolution;
+         if (px > best_px) {
+-          best_px   = px;
++          best_px = px;
+           best_mode = m;
++          best_depth = mdepth;
+         }
+       }
+-      if (best_mode == gop->Mode->MaxMode) {
+-        log_info(L"boot_probe_video: current mode not linear and no linear mode "
+-                 L"found, continuing headless\r\n");
+-        return EFI_SUCCESS;
+-      }
+-      log_info(L"boot_probe_video: current mode not linear, switching to mode %u\r\n",
+-               best_mode);
+-      status = uefi_call_wrapper(gop->SetMode, 2, gop, best_mode);
+-      if (EFI_ERROR(status)) {
+-        log_info(L"boot_probe_video: SetMode(%u) failed: %r, continuing headless\r\n",
+-                 best_mode, status);
+-        return EFI_SUCCESS;
+-      }
+-#endif
++      uefi_call_wrapper(ctx->bs->FreePool, 1, mi);
+     }
++    if (best_mode == gop->Mode->MaxMode) {
++      log_info(L"boot_probe_video: no supported mode found, continuing headless\r\n");
++      return EFI_SUCCESS;
++    }
++    log_info(L"boot_probe_video: switching to mode %u (depth %u)\r\n", best_mode, (UINT32)best_depth);
++    status = uefi_call_wrapper(gop->SetMode, 2, gop, best_mode);
++    if (EFI_ERROR(status)) {
++      log_info(L"boot_probe_video: SetMode(%u) failed: %r, continuing headless\r\n",
++               best_mode, status);
++      return EFI_SUCCESS;
++    }
++#endif
+   }
+ 
++  if (!boot_gop_mode_supported(gop->Mode->Info, &depth)) {
++    log_info(L"boot_probe_video: current GOP mode is still unsupported, continuing headless\r\n");
++    return EFI_SUCCESS;
++  }
++
+   UINT32 width = gop->Mode->Info->HorizontalResolution;
+   UINT32 height = gop->Mode->Info->VerticalResolution;
+   UINT32 stride = gop->Mode->Info->PixelsPerScanLine * 4;
+   UINT64 fb_base  = gop->Mode->FrameBufferBase;
+ 
+-  UINT8 pixel_fmt = (UINT8)gop->Mode->Info->PixelFormat;
++  log_info(L"boot_probe_video: using %ux%u stride=%u fb=0x%lx fmt=%u depth=%u\r\n",
++           width, height, stride, fb_base, (UINT32)gop->Mode->Info->PixelFormat,
++           (UINT32)depth);
+ 
+-#ifdef VERBOSE_BOOT
+-  log_info(L"boot_probe_video: %ux%u stride=%u fb=0x%lx pixfmt=%u\r\n",
+-           width, height, stride, fb_base, (UINT32)pixel_fmt);
+-#endif // VERBOSE_BOOT
+-
+   out->found     = TRUE;
+   out->base_addr = fb_base;
+   out->row_bytes = stride;
+   out->width     = width;
+   out->height    = height;
+-  out->depth     = 32;
++  out->depth     = depth;
+   out->display   = boot_cmdline_has_flag(cmdline, (const CHAR8 *)"-v")
+                        ? FB_TEXT_MODE
+                        : GRAPHICS_MODE;
+-  (void)pixel_fmt;
+ 
+   return EFI_SUCCESS;
+ }
+@@ -731,12 +802,28 @@
+   if (EFI_ERROR(status) || !vi.found)
+     return status;
+ 
+-#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
++#if defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X) || defined(XNU_LOADER_J713)
+   EFI_GRAPHICS_OUTPUT_PROTOCOL *active = NULL;
+   if (EFI_ERROR(uefi_call_wrapper(ctx->bs->LocateProtocol, 3, &gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&active)) ||
+-      !active || !active->Mode || (UINT64)vi.height * vi.row_bytes > active->Mode->FrameBufferSize ||
+-      !vi.base_addr || !vi.width || !vi.height || (UINT64)vi.width * 4 > vi.row_bytes)
++      !active || !active->Mode || !vi.base_addr || !vi.width || !vi.height || (UINT64)vi.width * 4 > vi.row_bytes) {
++    log_info(L"arm64_boot_fill_video: rejecting video %ux%u rowBytes=%u fb=0x%lx\r\n",
++             vi.width, vi.height, vi.row_bytes, vi.base_addr);
+     return EFI_SUCCESS;
++  }
++  // U-Boot can report a panel height whose last rows sit past the framebuffer memory it
++  // actually reserved (M4: 2560x1600 mode, fb_size 0xF00000 = 1536 rows). XNU's console
++  // trusts v_height, so clamp it to the rows that fit instead of dropping video entirely.
++  {
++    UINT64 fb_size = active->Mode->FrameBufferSize;
++    if (fb_size && (UINT64)vi.height * vi.row_bytes > fb_size) {
++      UINT32 fit = (UINT32)(fb_size / vi.row_bytes);
++      log_info(L"arm64_boot_fill_video: fb_size=0x%lx fits %u rows, clamping height %u -> %u\r\n",
++               fb_size, fit, vi.height, fit);
++      if (!fit)
++        return EFI_SUCCESS;
++      vi.height = fit;
++    }
++  }
+   args->Video.v_baseAddr = vi.base_addr | 1ULL;  // Boot_Video physical-address flag
+ #else
+   args->Video.v_baseAddr = vi.base_addr;
+@@ -905,7 +992,7 @@
+ #if defined(PD_ARCH_X86)
+       fb_stripe(4, 0xffffffff);
+ #endif
+-      #if defined(XNU_LOADER_PLATFORM_SC8280XP) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X)
++      #if defined(XNU_LOADER_PLATFORM_SC8280XP) || defined(XNU_LOADER_PLATFORM_YOGA_SLIM7X) || defined(XNU_LOADER_J713)
+         // arm64 XNU never calls EFI runtime services, and the X13s handoff stalled in SetVirtualAddressMap
+         // firmware keeps its physical mapping
+         return EFI_SUCCESS;
+@@ -1116,5 +1203,9 @@
+   log_info(L"  deviceTreeP: 0x%lx  deviceTreeLength: 0x%x\r\n",
+            args->deviceTreeP, args->deviceTreeLength);
+   log_info(L"  CommandLine: %a\r\n", args->CommandLine);
++  log_info(L"  Video: base=0x%lx display=%lu rowBytes=%lu %lux%lu depth=%lu\r\n",
++           args->Video.v_baseAddr, (UINT64)args->Video.v_display,
++           (UINT64)args->Video.v_rowBytes, (UINT64)args->Video.v_width,
++           (UINT64)args->Video.v_height, (UINT64)args->Video.v_depth);
+ }
+ #endif // __aarch64__
+--- a/src/console.c
++++ b/src/console.c
+@@ -1,11 +1,97 @@
+ #include "console.h"
+ #include "serial.h"
++#include "fileio.h"
+ #include <stdarg.h>
+ 
+ // format once, then write to the EFI console while boot services live and to the serial UART (COM1 on x86)
+ // the UART works across ExitBootServices, so a serial cable captures the whole boot
+ static BOOLEAN log_screen_off;
++#ifdef XNU_LOADER_J713
++#define PDLOG_CAPACITY (64 * 1024)
++static EFI_FILE_PROTOCOL *pdlog;
++static UINTN pdlog_used;
++static UINT8 pdlog_blank[PDLOG_CAPACITY];
+ 
++VOID log_disk_end(VOID) {
++  if (pdlog) {
++    uefi_call_wrapper(pdlog->Flush, 1, pdlog);
++    uefi_call_wrapper(pdlog->Close, 1, pdlog);
++    pdlog = NULL;
++  }
++}
++
++VOID log_disk_begin(AppContext *ctx) {
++  static CONST CHAR8 marker[] = "PDLOGS J713 v1\n";
++  EFI_HANDLE handle = NULL;
++  FileBuffer probe = {0};
++  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = NULL;
++  EFI_FILE_PROTOCOL *root = NULL;
++  UINTN n;
++
++  // Select an EFI filesystem containing the PureDarwin diagnostic marker.
++  if (EFI_ERROR(file_read_all_from_any_volume(ctx, L"\\FORMAT.TXT", &probe, &handle)))
++    return;
++  BOOLEAN match = probe.size == sizeof(marker) - 1 &&
++                  CompareMem(probe.data, marker, probe.size) == 0;
++  file_free(ctx, &probe);
++  if (!match || !handle)
++    return;
++  if (EFI_ERROR(uefi_call_wrapper(ctx->bs->HandleProtocol, 3, handle,
++                                 &gEfiSimpleFileSystemProtocolGuid, (VOID **)&fs)) ||
++      EFI_ERROR(uefi_call_wrapper(fs->OpenVolume, 2, fs, &root)))
++    return;
++
++  // LOADER.TXT is a fixed 64 KiB record. A boot that dies before log_disk_end used to leave a
++  // shorter file, and the old "size == 64 KiB" test then made every later boot log nothing at all.
++  // Open it whatever its size, force the size back to 64 KiB and rewrite the blank header.
++  if (!EFI_ERROR(file_open(root, L"\\LOADER.TXT",
++                          EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0, &pdlog))) {
++    static UINT64 info_storage[64];
++    EFI_FILE_INFO *info = (EFI_FILE_INFO *)info_storage;
++    UINTN info_size = sizeof(info_storage);
++    if (!EFI_ERROR(uefi_call_wrapper(pdlog->GetInfo, 4, pdlog, &gEfiFileInfoGuid,
++                                     &info_size, info)) &&
++        info->FileSize != PDLOG_CAPACITY) {
++      info->FileSize = PDLOG_CAPACITY;
++      (VOID)uefi_call_wrapper(pdlog->SetInfo, 4, pdlog, &gEfiFileInfoGuid,
++                              info_size, info);
++    }
++  }
++  uefi_call_wrapper(root->Close, 1, root);
++  if (!pdlog)
++    return;
++
++  n = sizeof(pdlog_blank);
++  if (EFI_ERROR(uefi_call_wrapper(pdlog->SetPosition, 2, pdlog, (UINT64)0)) ||
++      EFI_ERROR(uefi_call_wrapper(pdlog->Write, 3, pdlog, &n, pdlog_blank)) ||
++      n != sizeof(pdlog_blank) ||
++      EFI_ERROR(uefi_call_wrapper(pdlog->SetPosition, 2, pdlog, (UINT64)0))) {
++    log_disk_end();
++    return;
++  }
++  pdlog_used = 0;
++}
++
++static VOID log_disk_write(CONST CHAR16 *line) {
++  CHAR8 ascii[512];
++  UINTN n = 0;
++  if (!pdlog)
++    return;
++  while (line[n] && n < sizeof(ascii) && pdlog_used + n < PDLOG_CAPACITY) {
++    ascii[n] = line[n] < 128 ? (CHAR8)line[n] : '?';
++    n++;
++  }
++  UINTN written = n;
++  if (EFI_ERROR(uefi_call_wrapper(pdlog->Write, 3, pdlog, &written, ascii)) ||
++      written != n || EFI_ERROR(uefi_call_wrapper(pdlog->Flush, 1, pdlog))) {
++    log_disk_end();
++    return;
++  }
++  pdlog_used += n;
++}
++#endif
++
++
+ // a graphical boot keeps the log on serial so only the logo reaches the screen
+ VOID log_screen_quiet(VOID) {
+ // arm64-virt has its PL011 as ConOut, the Yoga has only the panel
+@@ -20,6 +106,9 @@
+   CHAR16 buf[512];
+ 
+   VSPrint(buf, sizeof(buf), (CHAR16 *)fmt, args);
++#ifdef XNU_LOADER_J713
++  log_disk_write(buf);
++#endif
+ 
+   if (!log_screen_off && ST != NULL && ST->ConOut != NULL)
+     uefi_call_wrapper(ST->ConOut->OutputString, 2, ST->ConOut, buf);
+--- a/src/devtree.c
++++ b/src/devtree.c
+@@ -1755,7 +1755,9 @@
+   // anything else read from its device tree is "fdt-io"
+   {
+     CONST CHAR8 *io_type = "fdt-io";
+-    if (g_board.is_qemu_virt)
++    if (g_board.is_j713)
++      io_type = "arm-io";
++    else if (g_board.is_qemu_virt)
+       io_type = "qemuvirt-io";
+ #if defined(XNU_LOADER_PLATFORM_SUN50I)
+     io_type = "sun50i-io";
+@@ -1803,6 +1805,16 @@
+       dt_prop_u32(ctx, uart0, "current-speed", g_board.uart_baud);
+     }
+     dt_add_child(ctx, armio, uart0);
++  }
++  if (g_board.is_j713) {
++    DeviceTreeNode *aic = dt_create_node(ctx);
++    UINT64 reg[2] = { 0, g_board.aic_size };
++    dt_prop_str(ctx, aic, "name", "aic");
++    dt_prop_str(ctx, aic, "compatible", "aic,3");
++    dt_prop_str(ctx, aic, "interrupt-controller", "master");
++    dt_prop(ctx, aic, "reg", reg, sizeof(reg));
++    dt_prop_u64(ctx, aic, "aic-iack-offset", g_board.aic_event - g_board.aic_base);
++    dt_add_child(ctx, armio, aic);
+   }
+   if (g_board.gic_version) {
+     // gic-400: distributor then cpu interface. gic-v3: distributor then the
+@@ -1901,12 +1913,23 @@
+ #else
+   // AppleI386GenericPlatform matches on these two root properties
+   // without them no IOKit driver starts and XNU hangs waiting for root
++#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
++  if (g_board.is_j713) {
++    static const CHAR8 compatible[] = "J713AP\0Mac16,12\0AppleARM";
++    dt_prop(ctx, root, "compatible", compatible, sizeof(compatible));
++  } else
++#endif
+   dt_prop_str(ctx, root, "compatible", "ACPI");
+ #if defined(__aarch64__)
+   // on arm64 the model names the machine from SMBIOS when it is not QEMU's, the platform
+   // expert tells a real machine from QEMU virt by it
+   {
+     static CHAR8 model[128];
++#if defined(XNU_LOADER_PLATFORM_GENERIC)
++    if (g_board.is_j713)
++      dt_prop_str(ctx, root, "model", "Mac16,12");
++    else
++#endif
+     dt_prop_str(ctx, root, "model", smbios_system_model(ctx, model, sizeof(model)) ? model : (CHAR8 *)"ACPI");
+   }
+ #else
+@@ -1916,7 +1939,7 @@
+   // a real board's enabled devices come over from its tree so the platform expert publishes nubs
+   // for them, QEMU virt keeps the tree it always had
+ #if !defined(XNU_LOADER_NO_FDT_IMPORT)
+-  if (g_board.from_fdt && !g_board.is_qemu_virt)
++  if (g_board.from_fdt && !g_board.is_qemu_virt && !g_board.is_j713)
+     dt_import_fdt(ctx, root, chosen);
+ #endif
+ #endif
+--- a/src/fdt_board.c
++++ b/src/fdt_board.c
+@@ -387,6 +387,16 @@
+   if (node->disabled || !node->compat)
+     return;
+ 
++  if (compat_has(node->compat, node->compat_len, "apple,t8132-aic3") &&
++      node_reg(lv, depth, 0, &base, &size)) {
++    UINT64 event, event_size;
++    if (node_reg(lv, depth, 1, &event, &event_size) && event_size >= 4) {
++      g_board.aic_base = base;
++      g_board.aic_size = size;
++      g_board.aic_event = event;
++    }
++  }
++
+   if (compat_has(node->compat, node->compat_len, "pci-host-ecam-generic")) {
+     g_board.has_pci_ecam = TRUE;
+     // qemu virt moves the ecam below 4 GiB with highmem=off, as UTM does on some Macs
+@@ -541,6 +551,9 @@
+       } else if (str_eq(pname, "compatible")) {
+         l->compat = (CONST CHAR8 *)v;
+         l->compat_len = len;
++        if (depth == 0 && compat_has(l->compat, len, "apple,j713") &&
++            compat_has(l->compat, len, "apple,t8132"))
++          g_board.is_j713 = TRUE;
+       } else if (str_eq(pname, "status")) {
+         l->disabled = !str_eq((CONST CHAR8 *)v, "okay") && !str_eq((CONST CHAR8 *)v, "ok");
+       } else if (str_eq(pname, "reg-shift") && len == 4) {
+@@ -564,6 +577,19 @@
+     }
+   }
+ 
++  if (g_board.is_j713) {
++    g_board.is_qemu_virt = FALSE;
++    g_board.has_pci_ecam = FALSE;
++    g_board.psci_method = 0;
++    g_board.gic_version = 0;
++    g_board.uart_kind = FDT_UART_NONE;
++    g_board.soc_base = g_board.aic_base;
++    g_board.soc_size = g_board.aic_size;
++    return g_board.aic_base != 0 && g_board.aic_size >= 0x10000 &&
++           g_board.aic_event >= g_board.aic_base &&
++           g_board.aic_event - g_board.aic_base < g_board.aic_size;
++  }
++
+   // the arm-io window XNU offsets devices from: the span of what the kernel touches
+   if (!g_board.soc_size) {
+     UINT64 lo = ~0ULL, hi = 0;
+--- a/src/logo.c
++++ b/src/logo.c
+@@ -1,6 +1,14 @@
+ #include "boot.h"
+ #include "pd_logo.h"
+ 
++static UINT32 logo_pixel(UINT32 a, UINT64 depth) {
++  if (depth == 30) {
++    UINT32 r = (a * 1023U + 127U) / 255U;
++    return (r << 20) | (r << 10) | r;
++  }
++  return (a << 16) | (a << 8) | a;
++}
++
+ // the graphical boot screen: black with the PureDarwin mark, xnu then draws its bar below
+ // the mark is a fifth of the screen height, centred a little above the middle
+ static void draw_logo(UINT64 base, UINT64 display, UINT64 depth, UINT64 width, UINT64 height,
+@@ -8,7 +16,7 @@
+   UINT32 *fb;
+   UINT32 pitch, size, ox, oy, x, y;
+ 
+-  if (display != GRAPHICS_MODE || depth != 32)
++  if (display != GRAPHICS_MODE || (depth != 32 && depth != 30))
+     return;
+ 
+   fb = (UINT32 *)(UINTN)(base & ~3ULL);
+@@ -28,7 +36,7 @@
+     for (x = 0; x < size; x++) {
+       UINT32 a = pd_logo_alpha[(y * PD_LOGO_SIZE / size) * PD_LOGO_SIZE + x * PD_LOGO_SIZE / size];
+ 
+-      fb[(oy + y) * pitch + ox + x] = (a << 16) | (a << 8) | a;
++      fb[(oy + y) * pitch + ox + x] = logo_pixel(a, depth);
+     }
+   }
+ }
+--- a/src/lowmem.c
++++ b/src/lowmem.c
+@@ -18,7 +18,12 @@
+     return EFI_INVALID_PARAMETER;
+ 
+   pages = lowmem_pages_for_size(size);
++#ifdef XNU_LOADER_J713
++  // Apple silicon DRAM starts above 4 GiB. XNU receives 64-bit ARM boot args.
++  addr = 0;
++#else
+   addr = 0xFFFFFFFFULL;
++#endif
+ 
+   out_buf->ptr = NULL;
+   out_buf->phys = 0;
+@@ -28,7 +33,11 @@
+   status = uefi_call_wrapper(
+       ctx->bs->AllocatePages,
+       4,
++#ifdef XNU_LOADER_J713
++      AllocateAnyPages,
++#else
+       AllocateMaxAddress,
++#endif
+       type,
+       pages,
+       &addr);
+--- a/src/main.c
++++ b/src/main.c
+@@ -1095,12 +1095,20 @@
+   if (b->cmdline_owned)
+     app_free_pool(&b->ctx, (VOID *)(UINTN)b->cmdline);
+ 
++#ifdef XNU_LOADER_J713
++  EFI_PHYSICAL_ADDRESS stack_base = 0;
++#else
+   EFI_PHYSICAL_ADDRESS stack_base = KERNEL_STACK_MAX_ADDR;
++#endif
+   UINTN stack_pages = KERNEL_STACK_PAGES;
+ 
+   status = uefi_call_wrapper(
+       b->ctx.bs->AllocatePages, 4,
++#ifdef XNU_LOADER_J713
++      AllocateAnyPages,
++#else
+       AllocateMaxAddress,
++#endif
+       EfiLoaderData,
+       stack_pages,
+       &stack_base);
+@@ -1112,7 +1120,7 @@
+   b->stack_top = (VOID *)((UINT8 *)(UINTN)stack_base +
+                           (stack_pages << EFI_PAGE_SHIFT) - KERNEL_STACK_TOP_PAD);
+ 
+-#ifdef VERBOSE_BOOT
++#if defined(VERBOSE_BOOT) || defined(XNU_LOADER_J713)
+ #if defined(__aarch64__)
+   arm64_boot_log_args(b->arm64_args);
+ #else
+@@ -1122,6 +1130,9 @@
+ 
+   // 16 pages (64KB) of the boot-info block (>= 0x100000) for the relocated memory map
+   // so the map XNU walks survives pmap_lowmem_finalize (see XNU_BOOTINFO_BASE)
++#ifdef XNU_LOADER_J713
++  log_info(L"J713 handoff stack: 0x%lx\r\n", (UINT64)(UINTN)b->stack_top);
++#else
+   b->mm_fixed = XNU_MEMMAP_PHYS;
+   status = uefi_call_wrapper(b->ctx.bs->AllocatePages, 4,
+       AllocateAddress, EfiLoaderData, MEMMAP_RESERVED_PAGES, &b->mm_fixed);
+@@ -1129,6 +1140,7 @@
+     log_error(L"reloc: failed to alloc mmap pages: %r\r\n", status);
+     return status;
+   }
++#endif
+ 
+ #ifdef VERBOSE_BOOT
+   log_handoff(b);
+@@ -1160,6 +1172,10 @@
+   EFI_STATUS status;
+ 
+   // no logging after this point
++#ifdef XNU_LOADER_J713
++  log_info(L"Leaving UEFI boot services\r\n");
++  log_disk_end();
++#endif
+   status = exit_boot_services_retry(&b->ctx, b->image, &b->boot_state);
+   if (EFI_ERROR(status)) {
+     log_error(L"ExitBootServices failed: %r\r\n", status);
+@@ -1193,6 +1209,7 @@
+ 
+ // relocate the memory map to mm_fixed, loader and boot services memory become free,
+ // and same-type neighbours are coalesced to stay within XNU's zone limit
++#ifndef XNU_LOADER_J713
+ static VOID relocate_memory_map(BootRun *b) {
+   UINT8 *src = (UINT8 *)(UINTN)b->boot_state.args->MemoryMap;
+   UINT8 *dst = (UINT8 *)(UINTN)b->mm_fixed;
+@@ -1257,6 +1274,8 @@
+   b->boot_state.args->MemoryMapSize = (UINT32)(out * dsz);
+ }
+ 
++#endif
++
+ // after ExitBootServices: nothing here may use firmware services or log to ConOut
+ static VOID relocate_and_jump(BootRun *b) {
+ #if defined(PD_ARCH_X86)
+@@ -1280,7 +1299,9 @@
+ #endif
+ 
+   set_kc_header(b, phys_real, vm_base);
++#ifndef XNU_LOADER_J713
+   relocate_memory_map(b);
++#endif
+ 
+   serial_trace((CONST CHAR8 *)"boot_args  ", (UINT64)(UINTN)b->boot_state.args);
+   serial_trace((CONST CHAR8 *)"entry      ", (UINT64)(UINTN)phys_entry);
+@@ -1335,6 +1356,15 @@
+ // redraw its boot menu over it within a second, so wait for a key first. Keys typed during the boot (V, S)
+ // are dropped so they don't skip the message, and the firmware's boot watchdog is off while we wait
+ static EFI_STATUS boot_failed(EFI_STATUS status) {
++#ifdef XNU_LOADER_J713
++  if (ST == NULL || ST->BootServices == NULL)
++    return status;
++  log_error(L"\r\nxnu-loader: boot failed (%r). Returning to firmware in 20 seconds.\r\n", status);
++  log_disk_end();
++  uefi_call_wrapper(ST->BootServices->SetWatchdogTimer, 4, 0, 0, 0, NULL);
++  uefi_call_wrapper(ST->BootServices->Stall, 1, (UINTN)20000000);
++  return status;
++#else
+   EFI_INPUT_KEY key;
+   UINTN index;
+ 
+@@ -1347,6 +1377,7 @@
+   if (!EFI_ERROR(uefi_call_wrapper(ST->BootServices->WaitForEvent, 3, 1, &ST->ConIn->WaitForKey, &index)))
+     uefi_call_wrapper(ST->ConIn->ReadKeyStroke, 2, ST->ConIn, &key);
+   return status;
++#endif
+ }
+ 
+ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {

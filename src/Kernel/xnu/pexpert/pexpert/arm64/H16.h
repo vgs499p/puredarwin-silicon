@@ -99,7 +99,7 @@
 #define __ARM_RANGE_TLBI__                   1
 
 #if XNU_KERNEL_PRIVATE
-#if !CONFIG_SPTM
+#if !CONFIG_SPTM && !defined(PUREDARWIN_NO_KERNEL_INTEGRITY)
 #error "This platform requires SPTM; PPL has been deprecated."
 #endif /* !CONFIG_SPTM */
 #endif /* XNU_KERNEL_PRIVATE */

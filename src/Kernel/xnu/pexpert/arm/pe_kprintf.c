@@ -10,6 +10,7 @@
 #include <pexpert/pexpert.h>
 #include <kern/debug.h>
 #include <kern/simple_lock.h>
+#include <kern/startup.h>
 #include <os/log_private.h>
 #include <libkern/section_keywords.h>
 
@@ -100,6 +101,12 @@ __attribute__((noinline, not_tail_called))
 void
 kprintf(const char *fmt, ...)
 {
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	/* The early cache/CPU probes can log before PE_kputc is installed. */
+	if (startup_phase < STARTUP_SUB_KPRINTF) {
+		return;
+	}
+#endif
 	va_list         listp;
 	va_list         listp2;
 	boolean_t       state;

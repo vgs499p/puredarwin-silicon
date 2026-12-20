@@ -2203,6 +2203,7 @@ EOF
   # Apple M1 (T8103) - Mac mini, for darwin-vm's qemu
   kernelArm64T8103Build = boardKernels.t8103.release;
   kernelArm64T8103DebugBuild = boardKernels.t8103.debug;
+  kernelArm64T8132DebugBuild = boardKernels.t8132.debug;
   kernelArm64Sc8280xpBuild = boardKernels.sc8280xp.release;
   kernelArm64Sc8280xpDebugBuild = boardKernels.sc8280xp.debug;
   kernelArm64Sdm670Build = boardKernels.sdm670.release;
@@ -2835,6 +2836,7 @@ in
     kernelArm64S8000DebugBuild
     kernelArm64T8103Build
     kernelArm64T8103DebugBuild
+    kernelArm64T8132DebugBuild
     kernelArm64Bcm2837Build
     kernelArm64Bcm2837DebugBuild
     kernelArm64X1e80100DebugBuild

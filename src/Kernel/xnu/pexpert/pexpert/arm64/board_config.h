@@ -206,14 +206,24 @@
 #ifdef ARM64_BOARD_CONFIG_T8132
 #include <pexpert/arm64/H16.h>
 
+#if defined(PUREDARWIN_NO_KERNEL_INTEGRITY)
+/* m1n1/U-Boot hands off the architectural ARM generic timer. */
+#undef HAS_APPLE_GENERIC_TIMER
+#define HAS_APPLE_GENERIC_TIMER 0
+#endif
+
 #define MAX_L2_CLINE                   7
 #define MAX_CPUS                       10
 #define MAX_CPU_CLUSTERS               2
 
 #define __ARM_42BIT_PA_SPACE__         1
+#if !defined(PUREDARWIN_NO_KERNEL_INTEGRITY)
 #define USE_APPLEARMSMP                1
 #define XNU_PLATFORM_ERROR_HANDLER     1 /* This platform uses the platform error handler inside XNU rather than a kext */
 #define XNU_LOG_MCC                    1
+ #else
+#define NO_XNU_PLATFORM_ERROR_HANDLER  1
+#endif
 #define NO_CPU_OVRD                    1 /* CPU_OVRD register accesses are banned */
 
 

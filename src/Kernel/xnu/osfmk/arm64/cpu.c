@@ -702,6 +702,13 @@ cpu_idle_exit(boolean_t from_reset)
 	Idle_load_context();
 }
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+extern void pd_early_video_mark(unsigned int stage);
+#define PD_CPU_MARK(stage) do { if (cdp == &BootCpuData) pd_early_video_mark(stage); } while (0)
+#else
+#define PD_CPU_MARK(stage) do { } while (0)
+#endif
+
 void
 cpu_init(void)
 {
@@ -711,14 +718,17 @@ cpu_init(void)
 	assert(exception_stack_pointer() != 0);
 
 	if (cdp->cpu_type != CPU_TYPE_ARM64) {
+		PD_CPU_MARK(28);
 		cdp->cpu_type = CPU_TYPE_ARM64;
 
 		timer_call_queue_init(&cdp->rtclock_timer.queue);
 		cdp->rtclock_timer.deadline = EndOfAllTime;
+		PD_CPU_MARK(29);
 
 		if (cdp == &BootCpuData) {
 			do_cpuid();
 			do_mvfpid();
+			PD_CPU_MARK(30);
 		} else {
 			/*
 			 * We initialize non-boot CPUs here; the boot CPU is
@@ -728,9 +738,11 @@ cpu_init(void)
 		}
 
 		do_cacheid();
+		PD_CPU_MARK(31);
 
 		/* ARM_SMP: Assuming identical cpu */
 		do_debugid();
+		PD_CPU_MARK(32);
 
 		cpu_info_p = cpuid_info();
 
@@ -752,6 +764,7 @@ cpu_init(void)
 		}
 
 		cdp->cpu_threadtype = CPU_THREADTYPE_NONE;
+		PD_CPU_MARK(33);
 #if CONFIG_CPU_COUNTERS
 		cpc_cpu_transition(CPC_CPU_EARLY_INIT, cdp);
 #endif /* CONFIG_CPU_COUNTERS */
@@ -768,6 +781,7 @@ cpu_init(void)
 			    (type == CLUSTER_TYPE_P && little) || (type == CLUSTER_TYPE_E && big) ? " (MISMATCH)" : "");
 		}
 #endif
+		PD_CPU_MARK(34);
 	}
 	cdp->cpu_stat.irq_ex_cnt_wake = 0;
 	cdp->cpu_stat.ipi_cnt_wake = 0;
@@ -867,7 +881,9 @@ cpu_data_init(cpu_data_t *cpu_data_ptr)
 	pmap_cpu_data_ptr->pv_free_spill_marker = NULL;
 #if !CONFIG_SPTM
 	pmap_cpu_data_ptr->cpu_nested_pmap = (struct pmap *) NULL;
+#if !HAS_16BIT_ASID
 	bzero(&(pmap_cpu_data_ptr->cpu_sw_asids[0]), sizeof(pmap_cpu_data_ptr->cpu_sw_asids));
+#endif
 #endif
 #endif /* !XNU_MONITOR */
 	cpu_data_ptr->halt_status = CPU_NOT_HALTED;

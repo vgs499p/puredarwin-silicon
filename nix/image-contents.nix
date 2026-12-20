@@ -37,6 +37,7 @@
 , kernelArm64S8000DebugBuild
 , kernelArm64T8103Build
 , kernelArm64T8103DebugBuild
+, kernelArm64T8132DebugBuild
 , kernelArm64Bcm2837Build
 , kernelArm64Bcm2837DebugBuild
 , kernelArm64Sun50iBuild
@@ -591,6 +592,7 @@ let
     kernel-arm64-s8000 = kernelArm64S8000Build;
     kernel-arm64-s8000-debug = kernelArm64S8000DebugBuild;
     kernel-arm64-t8103 = kernelArm64T8103Build;
+    kernel-arm64-t8132-debug = kernelArm64T8132DebugBuild;
     kernel-arm64-t8103-debug = kernelArm64T8103DebugBuild;
     kernel-arm64-t8010-debug = kernelArm64T8010DebugBuild;
     kernel-arm64-bcm2837 = kernelArm64Bcm2837Build;
@@ -724,6 +726,12 @@ let
         });
       xnuLoaderDefault = makeXnuLoaderHostBuild xnu-loader.packages.${system}.default pkgs.pkgsCross.gnu64;
       xnuLoaderArm64 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt pkgs.pkgsCross.aarch64-multiplatform;
+      xnuLoaderArm64J713 = (makeXnuLoaderHostBuild
+        (xnu-loader.packages.${system}.arm64-virt.override { platform = "generic"; })
+        pkgs.pkgsCross.aarch64-multiplatform).overrideAttrs (old: {
+          patches = (old.patches or []) ++ [ ./j713-loader.patch ];
+          cmakeFlags = (old.cmakeFlags or []) ++ [ "-DCMAKE_C_FLAGS=-DXNU_LOADER_J713" ];
+        });
       xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
       xnuLoaderArm64Sc8280xp = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-sc8280xp pkgs.pkgsCross.aarch64-multiplatform;
       # 32-bit UEFI on a 64-bit CPU: the firmware loads only IA32 PE images,
@@ -755,6 +763,7 @@ let
       # the A733 kernel: VIRT with an E and a P cluster for the AMP (Edge) scheduler
       kcArm64A733ReleaseBuild = boardKc "virtamp" kernelArm64VirtAmpBuild { };
       # M1 for darwin-vm: the virt collection's kexts over the T8103 kernel, same large-memory base
+      kcArm64T8132DebugBuild = boardKc "t8132" kernelArm64T8132DebugBuild { };
       kcArm64T8103DebugBuild = boardKc "t8103" kernelArm64T8103DebugBuild { };
       kcArm64T8010DebugBuild = boardKc "t8010" kernelArm64T8010DebugBuild { };
       # the A9 (S8000) collection for Inferno's s8000 machine, the same kext set as T8010
@@ -2719,6 +2728,8 @@ EOF
       image-arm64-bcm2837 = imageArm64Bcm2837Build;
       image-arm64-virt-minimal = imageArm64VirtMinimalBuild;
       image-arm64-virt-pdpolyglot = imageArm64VirtPdpolyglotBuild;
+      netboot-arm64-t8132 = netbootArm64VirtMinimalBuild.override { kc = kcArm64T8132DebugBuild; xnuLoader = xnuLoaderArm64J713; bootArgs = "-v debug=0x218 keepsyms=1 gopconsole=1 rd=md0 cpus=1"; };
+      kc-arm64-t8132-debug = kcArm64T8132DebugBuild;
       netboot-arm64-virt-minimal = netbootArm64VirtMinimalBuild;
       image-arm64-virt-minimal-release = imageArm64VirtMinimalReleaseBuild;
       image-arm64-virt-wayland = imageArm64VirtWaylandBuild;
