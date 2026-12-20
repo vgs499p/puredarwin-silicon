@@ -171,9 +171,11 @@ def cmd_install(args):
         die("Gravity Installer is not installed (https://gravitylinux.org)")
     if find_esp(quiet=True):
         print("note: a PureDarwin ESP is already installed; use `update` to change its files", file=sys.stderr)
-    print("Choose 'PureDarwin M4' and about 6 GB. Gravity Installer shrinks macOS and creates the")
+    print("Choose about 6 GB, then 'PureDarwin M4'. Gravity Installer shrinks macOS and creates the")
     print("startup stub and ESP; the remaining space stays free for the PureDarwin root.")
-    os.execv("/bin/sh", ["/bin/sh", str(GRAVITY), "--no-auto-update",
+    # --developer: the size step comes before the image choice and otherwise enforces Gravity's
+    # 30 GB Linux minimum; in developer mode the floor is the 2.5 GB stub
+    os.execv("/bin/sh", ["/bin/sh", str(GRAVITY), "--developer", "--no-auto-update",
                          "--catalog", str(out / "installer_data.json"), "--repository", str(out), *args.extra])
 
 
