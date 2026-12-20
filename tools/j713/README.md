@@ -29,10 +29,15 @@ Boot chain: m1n1 → U-Boot → `EFI/BOOT/BOOTAA64.EFI` (xnu-loader with `nix/j7
     tools/j713/pdm4.py package --payload PAYLOAD --kernel result-kc/<kernel collection> \
         --stage2 <m1n1/boot.bin> --stage1 <m1n1.bin> OUT
 
+Use the boot stages from [gentoo-m4](https://github.com/vgs499p/gentoo-m4) v20261211.1, the
+known-good J713 configuration: stage one is the release's `boot/m1n1.bin` (`47c2964f…`), stage
+two the `esp/m1n1/boot.bin` in its zip (`c30c6f55…`). Gravity Arch's stage one (`03117dab…`)
+hangs at the white Arch logo; `package` refuses it.
+
 The first package (December 2026) used GPT's last test files: the 30-bit-GOP loader
 (`4f419bb4…`), the FIQ-diagnostic kernel (`1a40b5c5…`, built from this tree's first
-`j713:` commit), its 32 MiB echo-only diagnostic RAM disk, Gravity's Gentoo stage two
-(`c30c6f55…`) and Gravity Arch's first stage.
+`j713:` commit), its 32 MiB echo-only diagnostic RAM disk, and Gravity Arch's first stage, which hung at
+its logo. It was replaced by the EL2-trap-fix package with gentoo-m4's stages.
 
     # install (opens Gravity Installer; pick PureDarwin M4 and about 6 GB)
     tools/j713/pdm4.py install OUT

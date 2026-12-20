@@ -50,6 +50,15 @@ PAYLOAD = {                    # ESP path -> name in a payload directory (xnu-lo
     "ramdisk.img": "ramdisk.img",
 }
 GRAVITY = pathlib.Path("/Applications/Gravity Installer.app/Contents/Resources/launch.sh")
+# Known-good boot stages: gentoo-m4 v20261211.1 (github.com/vgs499p/gentoo-m4). Stage one is the
+# release's boot/m1n1.bin, stage two the m1n1/boot.bin inside its zip.
+GOOD_STAGES = {
+    "47c2964f6e099bb5a2b2b7453f4de2757e71a94e265a47b274125fecdb7b0cef": "gentoo-m4 v20261211.1 stage 1",
+    "c30c6f557d31c98f381458db6195c2c066f25f4a39cb8e364de5ce32ce7a3ab4": "gentoo-m4 v20261211.1 stage 2",
+}
+BAD_STAGES = {   # hangs at the white Arch logo on J713
+    "03117dab8b739cd26f1e3efabd6fe62df856824f1055d1a6698a2eb7a5a46b4d": "gravity-arch stage 1",
+}
 
 
 def sha256(data):
@@ -104,6 +113,11 @@ def cmd_package(args):
         die("missing from the payload: " + ", ".join(missing))
     stage2 = args.stage2.read_bytes()
     stage1 = args.stage1.read_bytes()
+    for what, data in (("stage 1", stage1), ("stage 2", stage2)):
+        digest = sha256(data)
+        if digest in BAD_STAGES:
+            die(f"{what} is the {BAD_STAGES[digest]}, which hangs at its logo on J713; use gentoo-m4's")
+        print(f"{what}: {GOOD_STAGES.get(digest, 'unverified build ' + digest[:16])}")
     out = args.out
     if out.exists() and any(out.iterdir()):
         die(f"{out} is not empty; use a new output directory")
