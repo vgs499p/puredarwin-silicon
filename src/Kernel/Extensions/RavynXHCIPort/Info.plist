@@ -50,6 +50,17 @@
             <key>IOProviderClass</key>
             <string>IOService</string>
         </dict>
+        <key>Apple DWC3</key>
+        <dict>
+            <key>CFBundleIdentifier</key>
+            <string>com.ravynos.driver.RavynXHCIPort</string>
+            <key>IOClass</key>
+            <string>RavynXHCIPort</string>
+            <key>IOProbeScore</key>
+            <integer>4000</integer>
+            <key>IOProviderClass</key>
+            <string>PDAppleXHCINub</string>
+        </dict>
         <key>A733 DWC3</key>
         <dict>
             <key>CFBundleIdentifier</key>
