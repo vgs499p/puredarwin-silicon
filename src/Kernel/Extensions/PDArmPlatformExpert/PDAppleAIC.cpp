@@ -23,6 +23,11 @@
 #define kAICTargetCPU(n)         (0x3000 + (n) * 4)
 #define kAICIntMaskSet(n)        (0x4100 + (n) * 4)
 #define kAICIntMaskClr(n)        (0x4180 + (n) * 4)
+/* AIC2/AIC3 (Linux irq-apple-aic.c) */
+#define kAIC2Info3               0x000c
+#define kAIC2Config              0x0014
+#define kAIC2ConfigEnable        (1u << 0)
+#define kAIC3IrqCfg              0x10000
 
 class PDAppleAIC : public IOInterruptController
 {
@@ -37,6 +42,7 @@ private:
 	uint32_t          eventOffset;
 	uint32_t          maskSetOffset;
 	uint32_t          maskClearOffset;
+	uint32_t          swClearOffset;
 
 	uint32_t
 	read32(uint32_t off) const
@@ -169,17 +175,32 @@ PDAppleAIC::initAIC(void)
 
 	uint32_t info = read32(kAICInfo);
 	if (aic3) {
-		/* J713 has one die and a 4096-entry IRQ configuration bank. */
-		uint32_t maxIRQ = read32(0xc);
+		/*
+		 * AIC2/AIC3 capability registers, as Linux's irq-apple-aic reads them:
+		 * INFO1 (0x4): NR_IRQ [15:0], LAST_DIE [27:24]
+		 * INFO3 (0xc): MAX_IRQ [15:0], MAX_DIE [27:24]
+		 * The M4 reports MAX_DIE 2 (0x02001000) with one die implemented; only
+		 * die 0's banks are used here. The per-die banks start at IRQ_CFG
+		 * (0x10000): IRQ_CFG[max], SW_SET, SW_CLR, MASK_SET, MASK_CLR, HW_STATE.
+		 */
+		uint32_t info3 = read32(kAIC2Info3);
+		uint32_t maxIRQ = info3 & 0xffff;
 		numIRQs = info & 0xffff;
 		numCPUs = 1; /* First boot keeps routing as configured by firmware. */
-		if ((info & 0x0f000000) || (maxIRQ & 0x0f000000) ||
-		    (maxIRQ & 0xffff) != 4096 || !numIRQs || numIRQs > 4096) {
-			IOLog("PDAppleAIC: unexpected AIC3 capabilities %x %x\n", info, maxIRQ);
+		IOLog("PDAppleAIC: AIC3 info1 0x%08x info3 0x%08x config 0x%08x\n",
+		    info, info3, read32(kAIC2Config));
+		if (maxIRQ == 0 || maxIRQ > 4096 || (maxIRQ & 31)) {
+			IOLog("PDAppleAIC: unusable AIC3 MAX_IRQ %u\n", maxIRQ);
 			return false;
 		}
-		maskSetOffset = 0x14400;
-		maskClearOffset = 0x14600;
+		if (numIRQs == 0 || numIRQs > maxIRQ) {
+			IOLog("PDAppleAIC: AIC3 NR_IRQ %u unusable, using MAX_IRQ %u\n", numIRQs, maxIRQ);
+			numIRQs = maxIRQ;
+		}
+		uint32_t bank = kAIC3IrqCfg + 4 * maxIRQ;  /* SW_SET */
+		swClearOffset = bank + (maxIRQ / 8);       /* SW_CLR */
+		maskSetOffset = bank + 2 * (maxIRQ / 8);   /* MASK_SET */
+		maskClearOffset = bank + 3 * (maxIRQ / 8); /* MASK_CLR */
 	} else {
 		numIRQs = kAICInfoNumIRQ(info);
 		numCPUs = kAICInfoNumCPU(info);
@@ -199,6 +220,12 @@ PDAppleAIC::initAIC(void)
 		for (uint32_t i = 0; i < numIRQs; i++) {
 			write32(kAICTargetCPU(i), 1);
 		}
+	} else {
+		/* Drop stale software-raised IRQs, then turn delivery on, as Linux does. */
+		for (uint32_t i = 0; i < (numIRQs + 31) / 32; i++) {
+			write32(swClearOffset + 4 * i, ~0u);
+		}
+		write32(kAIC2Config, read32(kAIC2Config) | kAIC2ConfigEnable);
 	}
 	for (uint32_t i = 0; i < numIRQs; i++) {
 		if (read32(eventOffset) == 0) {

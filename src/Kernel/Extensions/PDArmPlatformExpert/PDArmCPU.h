@@ -13,6 +13,7 @@ private:
 	unsigned int pdCpuNumber;	// Logical cpu number from xnu's topology
 	uint32_t pdPhysId;		// MPIDR affinity, the PSCI target
 	bool pdIsBoot;
+	uint64_t pdReleaseAddr;		// firmware spin-table mailbox (m1n1 on Apple Silicon), 0 if none
 
 public:
 	virtual IOService *probe(IOService *provider, SInt32 *score) APPLE_KEXT_OVERRIDE;

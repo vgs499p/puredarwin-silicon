@@ -88,15 +88,47 @@ __asm__(
 	"	isb\n"
 	"	b	1f\n"
 	"2:\n"
+	// the j713 loader's drop (xnu-loader jump.S): Apple cores are VHE-only, HCR_EL2.E2H is RES1
+	// and CNTHCTL/CPTR change layout with it, so read it back and set the matching bits
 	"	mov	x0, #(1 << 31)\n"
 	"	msr	hcr_el2, x0\n"
+	"	isb\n"
+	"	mrs	x9, hcr_el2\n"
 	"	msr	cntvoff_el2, xzr\n"
 	"	mrs	x0, cnthctl_el2\n"
-	"	orr	x0, x0, #3\n"
-	"	msr	cnthctl_el2, x0\n"
-	"	mov	x0, #0x33ff\n"
+	"	tbz	x9, #34, 3f\n"
+	"	orr	x0, x0, #(3 << 10)\n"
+	"	b	4f\n"
+	"3:	orr	x0, x0, #3\n"
+	"4:	msr	cnthctl_el2, x0\n"
+	"	mrs	x0, cptr_el2\n"
+	"	tbz	x9, #34, 5f\n"
+	"	orr	x0, x0, #(3 << 20)\n"
+	"	orr	x0, x0, #(3 << 16)\n"
+	"	orr	x0, x0, #(3 << 24)\n"
+	"	bic	x0, x0, #(1 << 28)\n"
+	"	b	6f\n"
+	"5:	bic	x0, x0, #(1 << 10)\n"
+	"	bic	x0, x0, #(1 << 8)\n"
+	"	bic	x0, x0, #(1 << 12)\n"
+	"	bic	x0, x0, #(1 << 20)\n"
+	"6:	bic	x0, x0, #(1 << 30)\n"
+	"	bic	x0, x0, #(1 << 31)\n"
 	"	msr	cptr_el2, x0\n"
 	"	msr	hstr_el2, xzr\n"
+	"	mrs	x0, mdcr_el2\n"
+	"	mov	x1, #((1 << 5) | (1 << 6) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 11) | (1 << 14))\n"
+	"	orr	x1, x1, #(1 << 19)\n"
+	"	bic	x0, x0, x1\n"
+	"	msr	mdcr_el2, x0\n"
+	"	isb\n"
+	// m1n1 parks its secondaries with the EL2 MMU and caches on (identity mapped)
+	"	mrs	x0, sctlr_el2\n"
+	"	bic	x0, x0, #1\n"
+	"	bic	x0, x0, #(1 << 2)\n"
+	"	bic	x0, x0, #(1 << 12)\n"
+	"	msr	sctlr_el2, x0\n"
+	"	isb\n"
 	"	msr	sctlr_el1, xzr\n"
 	"	mov	x0, #0x3c5\n"
 	"	msr	spsr_el2, x0\n"
@@ -125,7 +157,7 @@ __asm__(
 	"	.text\n");
 
 // the secondary writes 0xd1 here once it runs the trampoline
-#define PD_TRAMP_MARKER_OFF	0x100
+#define PD_TRAMP_MARKER_OFF	0x200
 
 extern "C" volatile uint32_t pd_smp_marker;
 extern "C" volatile uint64_t pd_smp_diag[8];
@@ -210,6 +242,78 @@ pd_apple_cpu_start_offset(void)
 	}
 	OSSafeReleaseNULL(armio);
 	return off;
+}
+
+// m1n1 parks Apple Silicon's secondaries in a spin table; the loader copies each one's mailbox
+// from the firmware FDT to /cpus/cpu@N "cpu-release-addr"
+static uint64_t
+pd_cpu_release_addr(uint32_t phys_id)
+{
+	IORegistryEntry *cpus = IORegistryEntry::fromPath("/cpus", gIODTPlane);
+	OSIterator *it = cpus != NULL ? cpus->getChildIterator(gIODTPlane) : NULL;
+	uint64_t addr = 0;
+
+	while (it != NULL) {
+		IORegistryEntry *c = OSDynamicCast(IORegistryEntry, it->getNextObject());
+		if (c == NULL) {
+			break;
+		}
+		OSData *reg = OSDynamicCast(OSData, c->getProperty("reg"));
+		OSData *rel = OSDynamicCast(OSData, c->getProperty("cpu-release-addr"));
+		if (reg == NULL || rel == NULL || rel->getLength() < 8) {
+			continue;
+		}
+		uint64_t r = reg->getLength() >= 8 ? *(const uint64_t *)reg->getBytesNoCopy()
+		    : *(const uint32_t *)reg->getBytesNoCopy();
+		if ((r & 0xffffff) == (phys_id & 0xffffff)) {
+			addr = *(const uint64_t *)rel->getBytesNoCopy();
+			break;
+		}
+	}
+	OSSafeReleaseNULL(it);
+	OSSafeReleaseNULL(cpus);
+	return addr;
+}
+
+// Release a parked core: the spin loop calls whatever lands in its mailbox, at EL2, as a function.
+// Mapped cacheable like m1n1's own view of it. m1n1's line is evicted first, a dirty copy of it written
+// back later would undo the store, then ours is cleaned so the store is in memory either way
+static bool
+pd_spin_table_release(uint64_t mailbox, uint64_t entry_pa)
+{
+	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(mailbox & ~0xfffULL, 0x1000,
+	    kIODirectionInOut);
+	IOMemoryMap *map = md != NULL ? md->map(kIOMapCopybackCache) : NULL;
+
+	OSSafeReleaseNULL(md);
+	if (map == NULL) {
+		return false;
+	}
+	volatile uint64_t *slot = (volatile uint64_t *)(map->getVirtualAddress() + (mailbox & 0xfff));
+	flush_dcache64((addr64_t)(uintptr_t)slot, sizeof(*slot), 0);
+	__builtin_arm_dsb(0xf);
+	*slot = entry_pa;
+	__builtin_arm_dsb(0xf);
+	flush_dcache64((addr64_t)(uintptr_t)slot, sizeof(*slot), 0);
+	__builtin_arm_dsb(0xf);
+	__builtin_arm_sev();
+	map->release();
+	return true;
+}
+
+// Apple Silicon without a GIC: IPIs are the cores' own fast-IPI registers. A self IPI here plays the
+// part PDArmGIC_send_ipi does elsewhere, xnu clears SIGPdisabled when the core first takes one
+static bool gPDAppleFastIPI;
+
+static void
+pd_kick_self(uint32_t phys_id)
+{
+	if (gPDAppleFastIPI) {
+		uint64_t x = phys_id & 0xff;	/* IPI_RR_LOCAL: immediate, core in this cluster */
+		__asm__ volatile ("msr S3_5_C15_C0_0, %0\n\tisb" :: "r"(x));
+	} else {
+		PDArmGIC_send_ipi(phys_id);
+	}
 }
 
 static bool
@@ -398,14 +502,17 @@ PDArmCPU::initCPU(bool boot)
 		setCPUState(kIOCPUStateRunning);
 		// xnu clears SIGPdisabled only when a CPU first takes an IPI,
 		// and cpu_signal() fails until it does. This one waits until we unmask
-		PDArmGIC_send_ipi(pdPhysId);
+		pd_kick_self(pdPhysId);
 		return;
 	}
 
 	pd_enable_cpu_interrupt(cpuIC, this, pdCpuNumber);
 	PDArmGIC_enable();
 	setCPUState(kIOCPUStateRunning);
-	PDArmGIC_send_ipi(pdPhysId);
+	// alone, the boot CPU never needs an IPI: keep cpus=1 boots off the fast-IPI FIQ path
+	if (!gPDAppleFastIPI || gPDCpuCount > 1) {
+		pd_kick_self(pdPhysId);
+	}
 }
 
 void
@@ -431,7 +538,8 @@ PDArmCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
 	}
 	// at EL2 on an Apple SoC there is no EL3 monitor: start cores the way iBoot leaves them to be
 	bool apple_direct = pd_is_apple_soc() && (__builtin_arm_rsr64("CurrentEL") >> 2) == 2;
-	if (!apple_direct && !pd_psci_available()) {
+	bool spin_table = pdReleaseAddr != 0;
+	if (!spin_table && !apple_direct && !pd_psci_available()) {
 		PD_LOG("PD-CPU: cpu %u not started, PSCI_VERSION failed\n", pdCpuNumber);
 		return KERN_FAILURE;
 	}
@@ -470,7 +578,11 @@ PDArmCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
 	flush_dcache64((addr64_t)ml_static_vtop((vm_offset_t)&pd_smp_diag[0]),
 	    sizeof(pd_smp_diag), 1);
 
-	if (apple_direct) {
+	if (spin_table) {
+		ret = pd_spin_table_release(pdReleaseAddr, tramp_pa) ? 0 : -1;
+		PD_LOG("PD-CPU: cpu %u released from spin table 0x%llx\n", pdCpuNumber,
+		    (unsigned long long)pdReleaseAddr);
+	} else if (apple_direct) {
 		ret = pd_apple_cpu_start(pdCpuNumber, pdPhysId, tramp_pa) ? 0 : -1;
 	} else {
 		ret = pd_psci_call(PSCI_FN64_CPU_ON, pdPhysId, tramp_pa, pdCpuNumber,
@@ -549,6 +661,16 @@ PDArmCPU::startForCPU(unsigned int cpu, uint32_t phys_id, bool boot)
 	pdPhysId = phys_id;
 	pdIsBoot = boot;
 	setCPUNumber(cpu);
+	// both looked up here, on the boot CPU: a secondary's initCPU() runs with interrupts masked
+	if (boot) {
+		gPDAppleFastIPI = pd_is_apple_soc() && !PDArmGIC_present();
+	} else {
+		pdReleaseAddr = pd_cpu_release_addr(phys_id);
+		if (pdReleaseAddr != 0) {
+			PD_LOG("PD-CPU: cpu %u (mpidr 0x%x) parked by firmware at 0x%llx\n", cpu, phys_id,
+			    (unsigned long long)pdReleaseAddr);
+		}
+	}
 
 	// Map this CPU's redistributor frame here, on the boot CPU:
 	// the secondary reaches initCPU() with interrupts masked, where mapping is not safe
@@ -571,6 +693,15 @@ PDArmCPU::startForCPU(unsigned int cpu, uint32_t phys_id, bool boot)
 	info.log_id = cpu;
 	info.cluster_id = 0;
 	info.cluster_type = CLUSTER_TYPE_SMP;
+	// xnu parsed the clusters from /cpus (cluster-type P/E on Apple Silicon): register each cpu
+	// in the cluster its topology put it in, or the scheduler's psets and the cpus disagree
+	{
+		const ml_topology_info_t *topo = ml_get_topology_info();
+		if (gPDCpuCount > 1 && topo != NULL && cpu < topo->num_cpus) {
+			info.cluster_id = topo->cpus[cpu].cluster_id;
+			info.cluster_type = topo->cpus[cpu].cluster_type;
+		}
+	}
 	info.start_paddr = 0;
 
 	if (ml_processor_register(&info, &proc, &ipi, &pmi) != KERN_SUCCESS) {

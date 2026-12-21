@@ -39,6 +39,8 @@
 , useRamdisk ? false
 , ramdiskMB ? 128
 , ramdiskPrune ? []
+# shell run at the end of staging, with $staging set: board images add or adjust files here
+, stagingHook ? ""
 # the loader, kernel and boot args inside the system tree too, so pdinstall can install from media whose ESP it cannot mount
 , bootFilesInTree ? false
 # fixed uuid for the ext4 root partition and filesystem, for loaders that cannot scan the disk
@@ -1177,6 +1179,8 @@ ${lib.optionalString bootFilesInTree ''
       cp "${systemTree}/usr/bin/sudo" "$staging/usr/local/bin/sudo"
     fi
 ''}
+
+${stagingHook}
 
 ${lib.optionalString sharedCache ''
     # dyld maps it from /System/Library/dyld, the dylibs it holds stay on disk too

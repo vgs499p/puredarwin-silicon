@@ -14,6 +14,7 @@
 #include "PDSun50iUSB.h"
 #include "PDSun50iWatchdog.h"
 #include "PDTegraWatchdog.h"
+#include "PDAppleWatchdog.h"
 #include "PDPerfControl.h"
 #include "PDQcomEPSS.h"
 #include "PDSun60iDVFS.h"
@@ -69,6 +70,8 @@ pdArmHaltRestart(unsigned int type)
 	if (PE_parse_boot_argn("pdhaltlog", &log, sizeof(log)) && log != 0)
 		IOLog("pdhaltlog: psci handler, type %u\n", type);
 	if (type == kPEHaltCPU) return PDArmCPU::systemReset(true);
+	// a requested restart only: a panic must stay on the screen, there is no serial log to go back to
+	if (type == kPERestartCPU) PDAppleWatchdog_reset();
 	if (type != kPERestartCPU && type != kPEPanicRestartCPU && type != kPEPanicRestartCPUNoCallouts)
 		return -1;
 	PDSun50iWatchdog_arm();
@@ -95,6 +98,11 @@ PDArmPlatformExpert::start(IOService *provider)
 {
 	if (!super::start(provider)) return false;
 	registerService();
+
+#if defined(__arm64__)
+	// first thing: the firmware's watchdog is already counting
+	PDAppleWatchdog_start();
+#endif
 
 	if (!initPlatformInterrupts()) return false;
 
@@ -719,5 +727,18 @@ PDAppleARMPlatformExpert::initPlatformInterruptsLate(void)
 const char *
 PDAppleARMPlatformExpert::platformModelName(void)
 {
-	return "Apple ARM";
+	/* The root's model is the product type (Mac16,12), what hw.model and hw.product report. */
+	static char sModel[64];
+	IORegistryEntry *root;
+	OSData *model;
+
+	if (sModel[0] != '\0') return sModel;
+	root = IORegistryEntry::fromPath("/", gIODTPlane);
+	model = root != NULL ? OSDynamicCast(OSData, root->getProperty("model")) : NULL;
+	if (model != NULL && model->getLength() > 1) {
+		strlcpy(sModel, (const char *)model->getBytesNoCopy(),
+		    pd_min(sizeof(sModel), (size_t)model->getLength() + 1));
+	}
+	OSSafeReleaseNULL(root);
+	return sModel[0] != '\0' ? sModel : "Apple ARM";
 }

@@ -1,0 +1,47 @@
+--- a/src/devtree.c
++++ b/src/devtree.c
+@@ -461,6 +461,24 @@
+   return *a == *b;
+ }
+ 
++#if defined(__aarch64__)
++// the flattened device tree the firmware installed, and its length
++static const UINT8 *fdt_config_table(AppContext *ctx, UINT32 *size) {
++  static const EFI_GUID dtb_guid = { 0xb1b621d5, 0xf19c, 0x41a5,
++                                     { 0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 } };
++
++  for (UINTN i = 0; i < ctx->st->NumberOfTableEntries; i++) {
++    EFI_CONFIGURATION_TABLE *e = &ctx->st->ConfigurationTable[i];
++    const UINT8 *h = (const UINT8 *)e->VendorTable;
++    if (!CompareMem(&e->VendorGuid, &dtb_guid, sizeof(EFI_GUID)) && h && fdt_be32(h) == 0xd00dfeedU) {
++      *size = fdt_be32(h + 4);
++      return h;
++    }
++  }
++  return NULL;
++}
++#endif
++
+ // each enabled cpu's MPIDR, and its capacity-dmips-mhz (0 when absent) for telling core types apart.
+ // rel gets a spin-table cpu's cpu-release-addr (0 for any other enable-method): m1n1 parks Apple
+ // Silicon's secondaries in a spin table and names each one's mailbox this way
+@@ -1556,6 +1574,19 @@
+ #endif
+ 
+ #if defined(__aarch64__)
++  // the firmware's own device tree, whole, for drivers that need what m1n1 put there (PDAppleAGX)
++  if (g_board.is_j713) {
++    UINT32 fdt_size = 0;
++    const UINT8 *fdt = fdt_config_table(ctx, &fdt_size);
++
++    if (fdt && fdt_size <= 256 * 1024) {
++      dt_prop(ctx, chosen, "pd-fdt", fdt, fdt_size);
++      log_info(L"DT: firmware device tree, %u bytes\r\n", fdt_size);
++    } else {
++      log_info(L"DT: no usable firmware device tree (%u bytes)\r\n", fdt_size);
++    }
++  }
++
+   // the trackpad controller has no firmware of its own. tpfw.py converts the Mac's own copy, PDAppleMTP uploads it
+   if (g_board.is_j713) {
+     FileBuffer tpfw = {0};

@@ -1,0 +1,151 @@
+--- a/src/devtree.c
++++ b/src/devtree.c
+@@ -1,4 +1,5 @@
+ #include "devtree.h"
++#include "fileio.h"
+ #include "console.h"
+ #include "app.h"
+ #include "boot.h"
+@@ -460,8 +461,10 @@
+   return *a == *b;
+ }
+ 
+-// each enabled cpu's MPIDR, and its capacity-dmips-mhz (0 when absent) for telling core types apart
+-static UINTN fdt_cpu_mpidrs(AppContext *ctx, UINT64 *out, UINT32 *cap, UINTN max) {
++// each enabled cpu's MPIDR, and its capacity-dmips-mhz (0 when absent) for telling core types apart.
++// rel gets a spin-table cpu's cpu-release-addr (0 for any other enable-method): m1n1 parks Apple
++// Silicon's secondaries in a spin table and names each one's mailbox this way
++static UINTN fdt_cpu_mpidrs(AppContext *ctx, UINT64 *out, UINT32 *cap, UINT64 *rel, UINTN max) {
+   static const EFI_GUID dtb_guid = { 0xb1b621d5, 0xf19c, 0x41a5,
+                                      { 0x83, 0x0b, 0xd9, 0x15, 0x2c, 0x69, 0xaa, 0xe0 } };
+   const UINT8 *h = NULL;
+@@ -479,8 +482,9 @@
+   const CHAR8 *strings = (const CHAR8 *)(h + fdt_be32(h + 12));
+   UINT32 depth = 0, cells = 1;
+   BOOLEAN in_cpus = FALSE, is_cpu = FALSE, disabled = FALSE, have_reg = FALSE;
+-  UINT64 reg = 0;
++  UINT64 reg = 0, release = 0;
+   UINT32 capacity = 0;
++  BOOLEAN spin_table = FALSE;
+ 
+   for (;;) {
+     UINT32 tok = fdt_be32(st);
+@@ -498,10 +502,13 @@
+         is_cpu = disabled = have_reg = FALSE;
+         reg = 0;
+         capacity = 0;
++        release = 0;
++        spin_table = FALSE;
+       }
+     } else if (tok == 2) {                             // end node
+       if (depth == 3 && in_cpus && is_cpu && have_reg && !disabled && found < max) {
+         cap[found] = capacity;
++        rel[found] = spin_table ? release : 0;
+         out[found++] = reg;
+       }
+       if (depth == 2)
+@@ -526,6 +533,10 @@
+           have_reg = TRUE;
+         } else if (fdt_str_eq(pname, "capacity-dmips-mhz") && len >= 4) {
+           capacity = fdt_be32(v);
++        } else if (fdt_str_eq(pname, "enable-method")) {
++          spin_table = fdt_str_eq((const CHAR8 *)v, "spin-table");
++        } else if (fdt_str_eq(pname, "cpu-release-addr") && len >= 4) {
++          release = len >= 8 ? (UINT64)fdt_be32(v) << 32 | fdt_be32(v + 4) : fdt_be32(v);
+         }
+       }
+     } else if (tok == 4) {                             // nop
+@@ -1544,6 +1555,22 @@
+   }
+ #endif
+ 
++#if defined(__aarch64__)
++  // the trackpad controller has no firmware of its own. tpfw.py converts the Mac's own copy, PDAppleMTP uploads it
++  if (g_board.is_j713) {
++    FileBuffer tpfw = {0};
++    EFI_STATUS tpfw_status = file_read_all_from_any_volume(ctx, L"\\EFI\\BOOT\\tpmtfw.bin", &tpfw, NULL);
++
++    if (!EFI_ERROR(tpfw_status) && tpfw.size > 32 && tpfw.size <= 256 * 1024) {
++      dt_prop(ctx, chosen, "pd-trackpad-firmware", tpfw.data, (UINT32)tpfw.size);
++      log_info(L"DT: trackpad firmware, %lu bytes\r\n", (UINT64)tpfw.size);
++    } else {
++      log_info(L"DT: no usable tpmtfw.bin (%r, %lu bytes), the trackpad stays off\r\n", tpfw_status, (UINT64)tpfw.size);
++    }
++    file_free(ctx, &tpfw);
++  }
++#endif
++
+   if (ctx->ramdisk_size != 0) {
+     if (memory_map == NULL) {
+       memory_map = dt_create_node(ctx);
+@@ -1699,9 +1726,10 @@
+   {
+     UINT64 mpidr[32];
+     UINT32 cap[32] = { 0 }, cap_min = 0, cap_max = 0;
++    UINT64 release[32] = { 0 };
+     UINTN ncpu = acpi_cpu_mpidrs(ctx, mpidr, 32);
+     if (ncpu == 0)
+-      ncpu = fdt_cpu_mpidrs(ctx, mpidr, cap, 32);
++      ncpu = fdt_cpu_mpidrs(ctx, mpidr, cap, release, 32);
+     for (UINTN ci = 0; ci < ncpu; ci++) {
+       if (cap[ci] != 0 && (cap_min == 0 || cap[ci] < cap_min))
+         cap_min = cap[ci];
+@@ -1723,6 +1751,33 @@
+       else ++ncpu;
+       mpidr[boot_index] = boot_affinity;
+       cap[boot_index] = 0;
++      release[boot_index] = 0;
++    }
++    if (g_board.is_j713) {
++      // U-Boot runs on the first P core, sixth in the firmware's list, but the platform expert takes cpu 0
++      // for the running one. Order them: that core, the rest of its cluster, the other cluster, so a small
++      // cpus= stays inside one cluster
++      UINT64 mpidr_in[32], release_in[32], boot_cluster = mpidr[boot_index] & 0xff00ffff00ULL;
++      UINT32 cap_in[32];
++      UINTN out = 0;
++
++      for (UINTN ci = 0; ci < ncpu; ci++) {
++        mpidr_in[ci] = mpidr[ci];
++        release_in[ci] = release[ci];
++        cap_in[ci] = cap[ci];
++      }
++      for (UINTN pass = 0; pass < 3; pass++) {
++        for (UINTN ci = 0; ci < ncpu; ci++) {
++          UINTN rank = ci == boot_index ? 0 : (mpidr_in[ci] & 0xff00ffff00ULL) == boot_cluster ? 1 : 2;
++
++          if (rank != pass)
++            continue;
++          mpidr[out] = mpidr_in[ci];
++          release[out] = release_in[ci];
++          cap[out++] = cap_in[ci];
++        }
++      }
++      boot_index = 0;
+     }
+     for (UINTN ci = 0; ci < ncpu; ci++) {
+       CHAR8 name[8] = { 'c', 'p', 'u', '@', 0, 0, 0, 0 };
+@@ -1743,6 +1798,11 @@
+       // device trees spell cluster-type. xnu then makes one cluster of each
+       if (cap_min != 0 && cap_min != cap_max && cap[ci] != 0)
+         dt_prop_str(ctx, cpu, "cluster-type", cap[ci] == cap_max ? "P" : "E");
++      // a firmware spin table's mailbox: the platform expert starts this cpu by writing its entry here
++      if (release[ci] != 0 && ci != boot_index) {
++        dt_prop_u64(ctx, cpu, "cpu-release-addr", release[ci]);
++        log_info(L"DT: cpu %lu mpidr 0x%lx release-addr 0x%lx\r\n", (UINT64)ci, mpidr[ci], release[ci]);
++      }
+       dt_add_child(ctx, cpus, cpu);
+     }
+     log_info(L"DT: published %lu cpu node(s)\r\n", (UINT64)ncpu);
+@@ -1965,6 +2025,12 @@
+   {
+     DeviceTreeNode *product = dt_create_node(ctx);
+     dt_prop_str(ctx, product, "name", "product");
++#if defined(__aarch64__)
++    if (g_board.is_j713) {
++      dt_prop_str(ctx, product, "product-name", "MacBook Air (13-inch, M4, 2025)");
++      dt_prop_str(ctx, product, "product-soc-name", "Apple M4");
++    } else
++#endif
+     dt_prop_str(ctx, product, "product-name", "PureDarwin Virtual Machine");
+     dt_add_child(ctx, root, product);
+   }

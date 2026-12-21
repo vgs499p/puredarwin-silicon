@@ -729,7 +729,7 @@ let
       xnuLoaderArm64J713 = (makeXnuLoaderHostBuild
         (xnu-loader.packages.${system}.arm64-virt.override { platform = "generic"; })
         pkgs.pkgsCross.aarch64-multiplatform).overrideAttrs (old: {
-          patches = (old.patches or []) ++ [ ./j713-loader.patch ];
+          patches = (old.patches or []) ++ [ ./j713-loader.patch ./j713-loader-smp.patch ./j713-loader-fdt.patch ];
           cmakeFlags = (old.cmakeFlags or []) ++ [ "-DCMAKE_C_FLAGS=-DXNU_LOADER_J713" ];
         });
       xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
@@ -2728,7 +2728,23 @@ EOF
       image-arm64-bcm2837 = imageArm64Bcm2837Build;
       image-arm64-virt-minimal = imageArm64VirtMinimalBuild;
       image-arm64-virt-pdpolyglot = imageArm64VirtPdpolyglotBuild;
-      netboot-arm64-t8132 = netbootArm64VirtMinimalBuild.override { kc = kcArm64T8132DebugBuild; xnuLoader = xnuLoaderArm64J713; bootArgs = "-v debug=0x218 keepsyms=1 gopconsole=1 rd=md0 cpus=1"; };
+      # the M4 MacBook Air (j713): the minimal root plus fastfetch, which the autologin shell runs once so the
+      # screen shows the system came up even before the keyboard has a driver
+      netboot-arm64-t8132 = netbootArm64VirtMinimalBuild.override {
+        kc = kcArm64T8132DebugBuild;
+        xnuLoader = xnuLoaderArm64J713;
+        extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build fastfetchNoGLArm64Build ];
+        bootArgs = "-v debug=0x21c keepsyms=1 gopconsole=1 serial_video_mirror=1 -nogzalloc_mode no_interrupt_masked_debug=1 rd=md0 cpus=1 enable_sme=0 pdmtp=1";
+        stagingHook = ''
+          cat >> $staging/etc/zprofile <<'EOF'
+      # j713 bring-up: show the system on the console at the first login
+      if [[ $TTY == /dev/console && ! -e /tmp/.pd-fastfetch-shown ]]; then
+        : > /tmp/.pd-fastfetch-shown
+        command -v fastfetch >/dev/null && fastfetch
+      fi
+      EOF
+        '';
+      };
       kc-arm64-t8132-debug = kcArm64T8132DebugBuild;
       netboot-arm64-virt-minimal = netbootArm64VirtMinimalBuild;
       image-arm64-virt-minimal-release = imageArm64VirtMinimalReleaseBuild;
