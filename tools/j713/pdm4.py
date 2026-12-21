@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
 """PureDarwin on the 13-inch MacBook Air M4 (J713, T8132): package, install, read logs, update.
 
     pdm4.py package --payload DIR --stage2 boot.bin --stage1 m1n1.bin OUT
     pdm4.py install OUT
     sudo pdm4.py logs DEST
     sudo pdm4.py update [--payload DIR] [--kernel F] [--loader F] [--ramdisk F] [--boot-args "..."]
+    sudo pdm4.py root --ramdisk F [--replace]
 
 The install goes through Gravity Installer in its UEFI mode, like a 6 GB Gravity Linux
 install: a 2.5 GB startup stub, one 1 GiB EFI System Partition holding m1n1's second stage,
@@ -12,8 +14,9 @@ xnu-loader, the kernel collection and the RAM disk, and the rest of the chosen s
 for a PureDarwin root partition once XNU has a storage driver. Gravity's Linux mode would add
 partitions, but it insists on 30 GB.
 
-Python standard library only. Nothing here writes to a disk except `update`, which only
-replaces files on the one EFI partition that carries the PureDarwin marker.
+Python standard library only, plus e2fsprogs for `root`. Two commands write to a disk: `update`
+only replaces files on the one EFI partition that carries the PureDarwin marker, and `root` only
+adds a partition in the free space right after it and fills that one.
 """
 import argparse
 import datetime
@@ -22,12 +25,17 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import uuid
 import zipfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import tpfw  # noqa: E402
 
 MODEL = "Mac16,12"
 BOARD = "j713"
@@ -83,6 +91,8 @@ def collect_payload(args):
                             ("ramdisk.img", args.ramdisk)):
         if value:
             files[esp_path] = value.read_bytes()
+    if getattr(args, "trackpad", False):
+        files["EFI/BOOT/tpmtfw.bin"] = tpfw.convert(tpfw.find_source().read_bytes())
     if args.boot_args is not None:
         files["EFI/BOOT/boot-args.txt"] = (args.boot_args.strip() + "\n").encode()
     if "EFI/BOOT/boot-args.txt" in files:
@@ -397,7 +407,7 @@ def cmd_update(args):
         die("update needs root: run with sudo")
     files = collect_payload(args)
     if not files:
-        die("nothing to update: give --payload, --kernel, --loader, --ramdisk or --boot-args")
+        die("nothing to update: give --payload, --kernel, --loader, --ramdisk, --trackpad or --boot-args")
     dev = find_esp()
     if not dev:
         die("no PureDarwin ESP found; install first")
@@ -418,6 +428,16 @@ def cmd_update(args):
             root = pathlib.Path(mnt)
             if (root / "FORMAT.TXT").read_bytes() != MARKER:
                 die("the mounted volume lost its PureDarwin marker; nothing changed")
+            # each file is written beside the old one, then swapped in: the largest needs room next
+            # to everything still there, and all of them must fit once the old ones are gone
+            free = shutil.disk_usage(mnt).free
+            olds = sum((root / p).stat().st_size for p in files if (root / p).is_file())
+            news = sum(len(d) for d in files.values())
+            biggest = max(len(d) for d in files.values())
+            print(f"ESP free {free >> 20} MiB; writing {news >> 20} MiB over {olds >> 20} MiB")
+            if biggest + (1 << 20) > free or news + (1 << 20) > free + olds:
+                die(f"not enough room on the ESP: {free >> 20} MiB free, need {max(biggest, news - olds) >> 20} MiB; "
+                    "nothing changed")
             backup.mkdir(parents=True)
             for esp_path in list(files) + [MANIFEST]:
                 if (root / esp_path).is_file():
@@ -444,6 +464,178 @@ def cmd_update(args):
             os.chown(p, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", os.environ["SUDO_UID"])))
     print(f"backup of the replaced files: {backup}")
     print("restart, hold the power button, and choose PureDarwin")
+
+
+# ---------------------------------------------------------------- root
+
+LINUX_TYPE = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"    # what PureDarwin's ext4 boot driver looks for
+ROOT_LABEL = b"puredarwin-root"
+ROOT_MIN = 1 << 30
+
+
+def disk_parts(disk):
+    """The partitions of a disk in on-disk order."""
+    parts = []
+    for entry in diskutil("list", disk).get("AllDisksAndPartitions", []):
+        for part in entry.get("Partitions", []):
+            info = diskutil("info", part["DeviceIdentifier"])
+            parts.append({"dev": part["DeviceIdentifier"], "type": part.get("Content", ""),
+                          "start": info["PartitionMapPartitionOffset"], "size": info["Size"],
+                          "uuid": info.get("DiskUUID", ""), "mounted": info.get("MountPoint", "")})
+    return sorted(parts, key=lambda p: p["start"])
+
+
+def is_linux(part):
+    return part["type"].upper() == LINUX_TYPE or part["type"] == "Linux Filesystem"
+
+
+def plan_root(parts, esp, disk_end):
+    """(existing root or None, bytes free after the ESP). The root is always the ESP's neighbour."""
+    index = [p["dev"] for p in parts].index(esp)
+    end = parts[index]["start"] + parts[index]["size"]
+    after = parts[index + 1] if index + 1 < len(parts) else None
+    if after and is_linux(after):
+        return after, 0
+    return None, (after["start"] if after else disk_end) - end
+
+
+def added_only_root(before, after, esp):
+    """True if all that changed is a root after the ESP, and diskutil's own 128 MiB Apple_Boot, which it
+    puts behind every Linux partition it makes. Partitions are compared by place, size, type and UUID."""
+    key = lambda p: (p["start"], p["size"], p["uuid"], p["type"])  # noqa: E731
+    old = {key(p) for p in before}
+    new = [p for p in after if key(p) not in old]
+    if len(after) != len(before) + len(new) or not 1 <= len(new) <= 2 or not is_linux(new[0]):
+        return False
+    if len(new) == 2 and (new[1]["type"] != "Apple_Boot" or new[1]["size"] > 1 << 28):
+        return False
+    index = [p["dev"] for p in after].index(esp)
+    if after[index + 1:index + 1 + len(new)] != new:
+        return False
+    return all(a["start"] + a["size"] <= b["start"] for a, b in zip(after, after[1:]))
+
+
+def ext4_identity(dev):
+    """(label, UUID) of an ext4 file system, or None."""
+    with open("/dev/r" + dev, "rb") as f:
+        block = f.read(4096)
+    if len(block) < 4096 or block[1024 + 0x38:1024 + 0x3a] != b"\x53\xef":
+        return None
+    return (block[1024 + 0x78:1024 + 0x88].rstrip(b"\0"),
+            str(uuid.UUID(bytes=block[1024 + 0x68:1024 + 0x78])).upper())
+
+
+def find_e2fsprogs():
+    places = [os.path.dirname(shutil.which("resize2fs") or "")]
+    places += sorted(str(p) for p in pathlib.Path("/nix/store").glob("*-e2fsprogs-*-bin/bin"))
+    places += ["/opt/homebrew/opt/e2fsprogs/sbin"]
+    for place in places:
+        if place and all(os.access(os.path.join(place, t), os.X_OK) for t in ("e2fsck", "tune2fs", "resize2fs")):
+            return place
+    die("e2fsprogs not found (nix build nixpkgs#e2fsprogs.bin, or brew install e2fsprogs)")
+
+
+def make_root_image(source, image, size):
+    """A copy of the RAM disk grown to `size`, with an identity of its own."""
+    tools = find_e2fsprogs()
+
+    def run(tool, *args, ok=(0,)):
+        done = subprocess.run([os.path.join(tools, tool), *args], capture_output=True, text=True)
+        if done.returncode not in ok:
+            die(f"{tool} failed on the image; no disk was touched\n{done.stdout}{done.stderr}")
+
+    shutil.copyfile(source, image)
+    os.chmod(image, 0o600)
+    if os.path.getsize(image) > size:
+        die("the RAM disk image is larger than the partition")
+    os.truncate(image, size)
+    run("e2fsck", "-f", "-y", str(image), ok=(0, 1))
+    run("tune2fs", "-U", "random", "-L", ROOT_LABEL.decode(), str(image))
+    run("resize2fs", str(image))
+    run("e2fsck", "-f", "-n", str(image))
+
+
+def copy_verified(image, dev, size):
+    """Write the image to the raw partition, then read all of it back."""
+    chunk = 4 << 20
+    wrote, read = hashlib.sha256(), hashlib.sha256()
+    with open(image, "rb") as src, open("/dev/r" + dev, "r+b", buffering=0) as dst:
+        left = size
+        while left:
+            data = src.read(min(chunk, left))
+            if len(data) != min(chunk, left) or dst.write(data) != len(data):
+                die(f"writing {dev} stopped early; run the command again with --replace")
+            wrote.update(data)
+            left -= len(data)
+        os.fsync(dst.fileno())
+        dst.seek(0)
+        left = size
+        while left:
+            data = dst.read(min(chunk, left))
+            if not data:
+                break
+            read.update(data)
+            left -= len(data)
+    if wrote.digest() != read.digest():
+        die(f"{dev} does not read back what was written; do not boot from it")
+
+
+def cmd_root(args):
+    testing = args.test_esp is not None
+    if not testing and os.geteuid() != 0:
+        die("root needs root: run with sudo")
+    if not args.ramdisk.is_file():
+        die(f"no such image: {args.ramdisk}")
+    esp = args.test_esp or find_esp()
+    if not esp:
+        die("no PureDarwin ESP found; install first")
+    disk = re.fullmatch(r"(disk\d+)s\d+", esp).group(1)
+    if testing and diskutil("info", disk).get("BusProtocol") != "Disk Image":
+        die("--test-esp is only for disk images")
+    before = disk_parts(disk)
+    root, free = plan_root(before, esp, diskutil("info", disk)["Size"])
+    if root:
+        identity = ext4_identity(root["dev"])
+        if identity is None:
+            with open("/dev/r" + root["dev"], "rb") as f:
+                if any(f.read(1 << 20)):
+                    die(f"{root['dev']} after the ESP holds something that is not PureDarwin's; not touching it")
+        elif identity[0] != ROOT_LABEL:
+            die(f"{root['dev']} after the ESP holds another Linux file system; not touching it")
+        if not args.replace:
+            die(f"{root['dev']} is already PureDarwin's root"
+                f"{' (' + identity[1] + ')' if identity else ', unfinished'}; --replace reinstalls it, erasing its files")
+        if root["mounted"]:
+            die(f"{root['dev']} is mounted; unmount it first")
+        print(f"Will ERASE PureDarwin's root {root['dev']} ({root['size'] / 1e9:.1f} GB) and install it again.")
+    else:
+        if free < ROOT_MIN:
+            die(f"only {free / 1e9:.1f} GB free after {esp}; a root needs {ROOT_MIN / 1e9:.1f} GB")
+        print(f"Will add a partition in the {free / 1e9:.1f} GB of free space after {esp}. "
+              "No existing partition is changed.")
+    if not args.yes and input("Type yes to go on: ").strip() != "yes":
+        die("nothing changed")
+
+    find_e2fsprogs()
+    if not root:
+        subprocess.run(["/usr/sbin/diskutil", "addPartition", esp, f"%{LINUX_TYPE}%", "%noformat%", "0"], check=True)
+        after = disk_parts(disk)
+
+        if not added_only_root(before, after, esp):
+            die("the partition table did not change as expected; stopping before writing anything")
+        root = plan_root(after, esp, 0)[0]
+        print(f"added {root['dev']}, {root['size'] / 1e9:.1f} GB")
+    size = root["size"] & ~0xfffff
+    owner = os.environ.get("SUDO_USER", "")
+    with tempfile.TemporaryDirectory(prefix="pdm4-root-", dir=os.path.expanduser("~" + owner)) as tmp:
+        image = pathlib.Path(tmp) / "root.img"
+        print("preparing the file system")
+        make_root_image(args.ramdisk, image, size)
+        print(f"writing {size / 1e9:.1f} GB to {root['dev']} and reading it back")
+        copy_verified(image, root["dev"], size)
+    label, ident = ext4_identity(root["dev"])
+    print(f"PureDarwin's root is ready on {root['dev']}")
+    print(f"boot-args for it: rd=uuid boot-uuid={ident} pdssd=2")
 
 
 # ---------------------------------------------------------------- main
@@ -479,9 +671,16 @@ def main():
     p.set_defaults(func=cmd_logs)
     p = sub.add_parser("update", help="replace boot files on the installed ESP (sudo)")
     payload_options(p)
+    p.add_argument("--trackpad", action="store_true", help="add this Mac's own trackpad firmware")
     p.add_argument("--repair", action="store_true", help="run fsck_msdos -y if the ESP is dirty")
     p.add_argument("--backup", type=pathlib.Path, help="where to keep the replaced files")
     p.set_defaults(func=cmd_update)
+    p = sub.add_parser("root", help="give PureDarwin its own root partition after the ESP (sudo)")
+    p.add_argument("--ramdisk", type=pathlib.Path, required=True, help="root RAM disk image to install from")
+    p.add_argument("--replace", action="store_true", help="erase PureDarwin's root partition and install it again")
+    p.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--test-esp", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_root)
     args = parser.parse_args()
     args.func(args)
 

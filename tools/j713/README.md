@@ -66,6 +66,11 @@ records the SHA-256 of every boot file, so a log can be tied to the build that w
 
 ## Input
 
-Neither m1n1 nor PureDarwin can read the internal keyboard yet: on M4 laptops it sits behind
-DockChannel/MTP, which needs a driver. Choose PureDarwin from Startup Options (hold the power
+m1n1 cannot read the internal keyboard. PureDarwin can, with `pdmtp=1` in the boot arguments; the
+trackpad also needs Apple's firmware from this Mac (`tpfw.py`) and has not worked on hardware yet.
+Choose PureDarwin from Startup Options (hold the power
 button), and use macOS's `bless`/Startup Disk to return.
+
+## Licences
+
+See [LICENSING.md](LICENSING.md).
