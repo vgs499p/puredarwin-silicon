@@ -150,3 +150,14 @@ __pycache__/
 # nix build out-links
 result
 result-*
+
+### J713 (M4 MacBook Air) port ###
+# local builds and logs, and files from Apple or other projects that are not ours to redistribute
+/.gcroots/
+/out-j713/
+/build-*.log
+tpmtfw.bin
+*.im4p
+*.dtb
+/boot.bin
+/m1n1.bin

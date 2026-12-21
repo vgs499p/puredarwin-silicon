@@ -6,6 +6,10 @@ Darwin is the Open Source operating system from Apple that forms the basis for M
 
 PureDarwin builds Darwin from Apple's open source releases and fills the gaps with its own code: drivers, frameworks, a desktop and a Nix build that produces bootable images.
 
+## This fork: MacBook Air M4 (J713)
+
+This is an unofficial fork of [PureDarwin](https://github.com/PureDarwin/PureDarwin), based on its commit `cc8e0b46`. Everything described below this section is PureDarwin's work. New here is experimental support for the 13-inch M4 MacBook Air: boot support, internal keyboard and trackpad, watchdog, SSD, USB and first GPU steps, plus an installer tool. So far it boots to a shell with a working keyboard; the trackpad, SSD, USB, GPU and multi-core parts have not been shown to work on hardware yet. See [tools/j713/README.md](tools/j713/README.md), and [tools/j713/LICENSING.md](tools/j713/LICENSING.md) for where the new code came from.
+
 ## What PureDarwin does today
 
 - **Targets.** x86_64 PCs and laptops, and arm64 under QEMU. On arm64 hardware: the NVIDIA Jetson TX1, the Lenovo ThinkPad X13s, the Orange Pi Zero 3 (no Wi-Fi or GPU, its Mali driver is GPL) and the Orange Pi Zero 4 (no Wi-Fi). Apple A-series devices: the iPhone 6s (A9) under the Inferno emulator, with iPad 6 (A10) support being brought over. Apple M1 (t8103) bring-up is in progress.
