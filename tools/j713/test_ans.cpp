@@ -275,20 +275,26 @@ static uint32_t crc(const uint8_t *p, size_t n)
 }
 template <typename T> static void set(std::vector<uint8_t> &b, size_t at, T v) { memcpy(&b[at], &v, sizeof(v)); }
 
-struct Part { uint64_t first, last; bool linux; bool ext4; uint32_t fsBlocks; };
+static const uint8_t kEFI[16] = { 0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b };
+
+struct Part {
+    uint64_t first, last; bool linux; bool ext4; uint32_t fsBlocks; bool efi;
+    Part(uint64_t f, uint64_t l, bool li, bool e, uint32_t n, bool ef = false)
+        : first(f), last(l), linux(li), ext4(e), fsBlocks(n), efi(ef) {}
+};
 
 /* the user's layout: ISC, macOS, stub, ESP, then PureDarwin's root in the gap before Recovery */
 static std::vector<Part> layout(void)
 {
     return { { 6, 1000, false, false, 0 }, { 1001, 500000, false, false, 0 }, { 500001, 510000, false, false, 0 },
-        { 510001, 520000, false, false, 0 }, { 900000, 999000, false, false, 0 }, { 520001, 600000, true, true, 80000 } };
+        { 510001, 520000, false, false, 0, true }, { 900000, 999000, false, false, 0 }, { 520001, 600000, true, true, 80000 } };
 }
 
 static void format(Model &m, const std::vector<Part> &parts)
 {
     std::vector<uint8_t> table(16384), header(4096);
     for (size_t i = 0; i < parts.size(); i++) {
-        if (parts[i].linux) memcpy(&table[i * 128], kLinux, 16); else table[i * 128] = 0x77;
+        if (parts[i].linux) memcpy(&table[i * 128], kLinux, 16); else if (parts[i].efi) memcpy(&table[i * 128], kEFI, 16); else table[i * 128] = 0x77;
         table[i * 128 + 16] = (uint8_t)(i + 1);
         set<uint64_t>(table, i * 128 + 32, parts[i].first);
         set<uint64_t>(table, i * 128 + 40, parts[i].last);
@@ -384,9 +390,90 @@ static void writing(void)
     puts("12 bad layouts, all left read-only: ok");
 }
 
+/* parses the table through readVisible() the way the kernel's partition scheme does */
+static std::vector<int> seen(PDAppleANS &a)
+{
+    std::vector<int> out;
+    CHECK(a.readVisible(1, 1));
+    std::vector<uint8_t> h((const uint8_t *)a.data(), (const uint8_t *)a.data() + 4096);
+    uint32_t self, tableCRC;
+    memcpy(&self, &h[16], 4); memcpy(&tableCRC, &h[88], 4);
+    set<uint32_t>(h, 16, 0);
+    CHECK(crc(&h[0], 92) == self);
+    CHECK(a.readVisible(2, 4));
+    const uint8_t *t = (const uint8_t *)a.data();
+    CHECK(crc(t, 16384) == tableCRC);
+    for (int i = 0; i < 128; i++) {
+        bool any = false;
+        for (int b = 0; b < 16; b++) any = any || t[i * 128 + b];
+        if (any) { CHECK(t[i * 128 + 16] == i + 1); out.push_back(i + 1); }
+        else for (int b = 0; b < 128; b++) CHECK(t[i * 128 + b] == 0);
+    }
+    return out;
+}
+
+static void hiding(void)
+{
+    Model m; firmwareEntries(m); m.quiet = true; PDAppleANS a;
+    std::vector<Part> parts = layout();
+    format(m, parts);
+    CHECK(a.start(&m));
+    CHECK(seen(a) == (std::vector<int>{ 1, 2, 3, 4, 5, 6 }) && a.readVisible(700, 1));
+    m.rootFirst = 520001; m.rootLast = 600000;
+    CHECK(a.allowWrites(kRoot) && a.hideOthers() && a.hiddenCount() == 4);
+    CHECK(seen(a) == (std::vector<int>{ 4, 6 }) && a.writeStart() == 520001 && a.anyWritable());
+    /* one read across the whole table must be masked the same way as pieces of it */
+    CHECK(a.readVisible(0, 6));
+    std::vector<uint8_t> whole((const uint8_t *)a.data(), (const uint8_t *)a.data() + 6 * 4096);
+    for (int b = 0; b < 6; b++) { CHECK(a.readVisible(b, 1) && !memcmp(&whole[b * 4096], (const uint8_t *)a.data(), 4096)); }
+    srand(3);
+    uint32_t shown = 0, before = m.reads;
+    for (int i = 0; i < 40000; i++) {
+        uint32_t n = 1 + rand() % 32;
+        uint64_t edge[] = { 6, 1000, 500000, 510001, 520000, 520001, 600000, 900000, 999000, m.blocks - 1 };
+        uint64_t b = i % 3 ? edge[rand() % 10] - 20 + rand() % 40 : (uint64_t)rand() % m.blocks;
+        bool want = b < m.blocks && ((b < 6 && b + n <= 6) || (b >= 510001 && b + n - 1 <= 520000) ||
+            (b >= 520001 && b + n - 1 <= 600000));
+        CHECK(a.readVisible(b, n) == want && a.visible(b, n) == want);
+        shown += want;
+    }
+    CHECK(shown > 5000 && m.reads - before == shown);
+    CHECK(!a.visible(0, 0) && !a.visible(~0ULL, 2) && !a.visible(520001, ~0ULL) && !a.visible(0, ~0ULL));
+    CHECK(a.write(520001, 1) && !a.write(510001, 1) && !a.write(700, 1));
+    printf("%u visible reads, %u of Apple's blocks never read: ok\n", shown, 40000 - shown);
+
+    void (*damage[])(Model &) = { [](Model &d) { d.disk[1][50] ^= 1; }, [](Model &d) { d.disk[3][5] ^= 1; },
+        [](Model &d) { d.disk.erase(1); } };
+    for (auto hurt : damage) {
+        Model d; firmwareEntries(d); d.quiet = true; PDAppleANS c;
+        format(d, parts); hurt(d);
+        CHECK(c.start(&d) && !c.hideOthers());
+        for (uint64_t b = 0; b < d.blocks; b += 991) CHECK(!c.visible(b, 1) && !c.readVisible(b, 1));
+        CHECK(!c.visible(1, 1) && !c.visible(515000, 1));
+    }
+    puts("damaged tables show nothing at all: ok");
+}
+
+/* the user's real disk, from diskutil, with the root in the gap */
+static void realDisk(void)
+{
+    Model m; firmwareEntries(m); m.quiet = true; m.blocks = 61279344; PDAppleANS a;
+    auto part = [](uint64_t start, uint64_t size, bool l, bool e) {
+        return Part(start / 4096, (start + size) / 4096 - 1, l, l, l ? (uint32_t)(size / 4096) : 0, e); };
+    format(m, { part(24576, 524288000, false, false), part(524312576, 239643656192, false, false),
+        part(240167968768, 2499805184, false, false), part(242667773952, 1073741824, false, true),
+        part(245631508480, 5368664064, false, false), part(243741515776, 1755774976, true, false) });
+    CHECK(a.start(&m) && a.blockCount() == 61279344 && a.allowWrites(kRoot) && a.hideOthers());
+    CHECK(a.hiddenCount() == 4 && seen(a) == (std::vector<int>{ 4, 6 }));
+    CHECK(!a.visible(24576 / 4096, 1) && !a.visible(524312576 / 4096, 1) && !a.visible(245631508480 / 4096, 1));
+    puts("the real disk's layout: only the boot partition and the root are left: ok");
+}
+
 int main(void)
 {
     writing();
+    hiding();
+    realDisk();
     {
         Model m; firmwareEntries(m); PDAppleANS a;
         CHECK(a.start(&m) && m.resets == 1 && !(m.idle & 1));

@@ -157,6 +157,7 @@ result-*
 /out-j713/
 /build-*.log
 tpmtfw.bin
+wififw.bin
 *.im4p
 *.dtb
 /boot.bin
