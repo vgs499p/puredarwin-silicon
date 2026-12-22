@@ -1,0 +1,55 @@
+// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
+// PDDRMasahi.cpp - gives pd_asahi_drv.c the GPU: attaches to PDAppleAGX once that runs jobs (boot-arg pdgpu=4).
+// PDFBSD_CLASS is PDDRMasahi, from add_fbsdkpi_driver()
+
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IODeviceTreeSupport.h>
+
+#include "pd_fbsd_os.h"
+#include "pd_fbsd_attach.h"
+#include "pd_fbsd_driver.h"
+#include "pd_fbsd_xnu.h"
+#include "../PDAppleAGX/PDAGXGPU.h"
+
+extern "C" const struct PDAGXGPU *pd_asahi_gpu;
+
+class PDFBSD_CLASS : public IOService
+{
+	OSDeclareDefaultStructors(PDFBSD_CLASS);
+
+public:
+	bool start(IOService *provider) override;
+};
+
+OSDefineMetaClassAndStructors(PDFBSD_CLASS, IOService);
+
+bool
+PDFBSD_CLASS::start(IOService *provider)
+{
+	struct pd_fbsd_platform pd = {};
+	const struct PDAGXGPU *gpu = NULL;
+
+	if (!IOService::start(provider))
+		return false;
+	if (provider->callPlatformFunction(kPDAGXGPUFunction, false, (void *)&gpu, NULL, NULL, NULL) != kIOReturnSuccess)
+		return false;
+	// Mesa looks for a device that the device tree names. Registers and interrupts stay PDAppleAGX's
+	IORegistryEntry *node = IORegistryEntry::fromPath("/arm-io/sgx", gIODTPlane);
+	if (node == NULL) {
+		IOLog("PDDRMasahi: no /arm-io/sgx in the device tree\n");
+		return false;
+	}
+	pd_asahi_gpu = gpu;
+	pd.nub = provider;
+	pd.node = node;		// kept for good, like the driver
+	pdos_xnu_init();
+	pd_fbsd_driver_enter(pd_fbsd_driver_record());
+	void *device = pd_fbsd_attach_platform_device(&pd);
+	pd_fbsd_driver_leave();
+	IOLog("PDDRMasahi: %s\n", device != NULL ? "attached" : "did not attach");
+	if (device == NULL)
+		return false;
+	registerService();
+	return true;
+}

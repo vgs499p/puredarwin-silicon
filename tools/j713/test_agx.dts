@@ -1,0 +1,34 @@
+// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
+/* made-up values in the shape m1n1 leaves them, for test_agx.cpp: dtc -q -O dtb -o good.dtb test_agx.dts */
+/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ttbs: uat-ttbs { reg = <0x101 0x00000000 0 0x4000>; };
+		pt: uat-pagetables { reg = <0x101 0x00004000 0 0x20000>; };
+		l2: uat-l2 { reg = <0x101 0x00024000 0 0x4000>; };
+		handoff: uat-handoff { reg = <0x101 0x00028000 0 0x4000>; };
+		fw: gpu-firmware { reg = <0x101 0x01000000 0 0x400000>; };
+	};
+	opp: opp-table-gpu {
+		opp03 { opp-hz = <0 1470000000>; apple,alternate-opp-hz = <0 1400000000>; opp-microvolt = <1000000>; apple,sram-microvolt = <1000000>; apple,perf-index = <3 4>; };
+		opp02 { opp-hz = <0 800000000>; apple,alternate-opp-hz = <0 750000000>; opp-microvolt = <800000>; apple,sram-microvolt = <800000>; apple,perf-index = <2 2>; };
+		opp01 { opp-hz = <0 338000000>; apple,alternate-opp-hz = <0 338000000>; opp-microvolt = <600000>; apple,sram-microvolt = <700000>; apple,perf-index = <1 1>; };
+		opp00 { opp-hz = <0 0>; apple,alternate-opp-hz = <0 0>; opp-microvolt = <400000>; apple,sram-microvolt = <400000>; apple,perf-index = <0 0>; };
+	};
+	soc {
+		gpu@302600000 {
+			compatible = "apple,agx-t8132";
+			status = "okay";
+			memory-region = <&ttbs>, <&pt>, <&l2>, <&handoff>, <&fw>;
+			memory-region-names = "ttbs", "pagetables", "l2", "handoff", "firmware";
+			operating-points-v2 = <&opp>;
+			apple,active-mcc-mask = <3>;
+			apple,firmware-build = "mBoot-18000.161.10";
+			apple,firmware-compat = <26 6 2>;
+		};
+	};
+};

@@ -6,7 +6,7 @@
  *     -o /tmp/test_agx tools/j713/test_agx.cpp src/Kernel/Extensions/PDAppleAGX/{PDFDT,PDAGXDevice}.cpp
  *   /tmp/test_agx good.dtb [name=bad.dtb ...]
  *
- * good.dtb has the GPU filled in the way m1n1 does it; each bad one must be refused.
+ * good.dtb comes from test_agx.dts and has the GPU filled in the way m1n1 does it; each bad one must be refused.
  */
 #include "PDAGXDevice.h"
 
@@ -27,6 +27,7 @@ struct Model : AGXBus {
     bool on(void) { return ((ps >> 4) & 0xf) == 0xf && !(ps & (1u << 31)); }
     uint32_t read32(Region region, uint32_t offset) override
     {
+        CHECK(AGXWindowHas(region, offset, 4));
         if (region == kPMGR) { CHECK(offset == 0x250); return ps; }
         CHECK(on());        /* on the Mac this would be a crash */
         gpuReads++;
@@ -42,11 +43,14 @@ struct Model : AGXBus {
     }
     void write32(Region region, uint32_t offset, uint32_t value) override
     {
+        CHECK(AGXWindowHas(region, offset, 4));
         CHECK(region == kPMGR && offset == 0x250);      /* the only register it may write */
         CHECK((value & 0xf) == 0xf && !(value & (1u << 31 | 1u << 28 | 1u << 10)));
         writes++;
         ps = (value & ~0xf0u) | (dead ? 0 : 0xf0);
     }
+    uint64_t read64(Region, uint32_t) override { CHECK(!"unexpected 64-bit read"); }
+    void write64(Region, uint32_t, uint64_t) override { CHECK(!"unexpected 64-bit write"); }
     void delayUS(uint32_t) override {}
     void log(const char *text) override { last = text; if (!quiet) printf("  %s\n", text); }
 };
@@ -89,6 +93,7 @@ int main(int argc, char **argv)
         CHECK(d.parse(t, &h));
         CHECK(h.regions[AGXHandoff::kTTBs].base == 0x10100000000 && h.regions[AGXHandoff::kFirmware].size == 0x400000);
         CHECK(h.stateCount == 4 && h.states[0].hz == 0 && h.states[3].hz == 1470000000 && h.states[3].alternateHz == 1400000000);
+        CHECK(h.memoryChannels == 3 && h.states[3].index[0] == 3 && h.states[3].index[1] == 4);
         CHECK(h.states[1].hz == 338000000 && h.states[1].sramUV == 700000 && h.compat[0] == 26 && !strcmp(h.build, "mBoot-18000.161.10"));
 
         AGXIdentity i;

@@ -107,12 +107,26 @@ PDAGXDevice::parseStates(const PDFDT &tree, uint32_t gpu, AGXHandoff *handoff)
         if (!tree.readU32(child, "apple,sram-microvolt", 0, &s.sramUV)) {
             s.sramUV = s.coreUV;
         }
+        if (!tree.readU32(child, "apple,perf-index", 0, &s.index[0]) ||
+            !tree.readU32(child, "apple,perf-index", 1, &s.index[1])) {
+            s.index[0] = s.index[1] = ~0u;
+        }
         /* m1n1 adds each one in front of the last, so they come fastest first */
         uint32_t at = count++;
         for (; at != 0 && handoff->states[at - 1].hz > s.hz; at--) {
             handoff->states[at] = handoff->states[at - 1];
         }
         handoff->states[at] = s;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t *index = handoff->states[i].index;
+
+        if (index[0] == ~0u) {
+            index[0] = index[1] = i;
+        } else if (index[0] >= 64 || index[1] >= 64) {
+            say("performance state %u has the odd numbers %u and %u", i, index[0], index[1]);
+            return false;
+        }
     }
     /* a wrong clock or voltage could harm the chip, so nothing odd gets past here */
     for (uint32_t i = 0; i < count; i++) {
@@ -150,6 +164,9 @@ PDAGXDevice::parse(const PDFDT &tree, AGXHandoff *handoff)
     }
     if (!parseRegions(tree, gpu, handoff) || !parseStates(tree, gpu, handoff)) {
         return false;
+    }
+    if (!tree.readU32(gpu, "apple,active-mcc-mask", 0, &handoff->memoryChannels)) {
+        handoff->memoryChannels = 0;
     }
     const uint8_t *build = tree.property(gpu, "apple,firmware-build", &length);
 
