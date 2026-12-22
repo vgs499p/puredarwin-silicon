@@ -4,6 +4,7 @@
  *
  *   pdssd=1   read-only
  *   pdssd=2   writes too, but only inside the partition whose ext4 UUID is boot-uuid
+ *   pdssdall=1   also shows Apple's partitions, which are otherwise hidden and unreadable
  *
  * macOS lives on this disk. PDAppleANS enforces the limit on every command it issues; the checks
  * here only turn a refusal into a clean error. Off without the boot-arg.
@@ -211,6 +212,9 @@ PDAppleSSDDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt6
         buffer->getLength() < nblks * ans->blockSize()) {
         return kIOReturnBadArgument;
     }
+    if (!ans->visible(block, nblks)) {
+        return kIOReturnNotPermitted;
+    }
     if (write && !ans->writable(block, nblks)) {
         return kIOReturnNotWritable;
     }
@@ -306,7 +310,7 @@ PDAppleNVMe::serve(DiskRequest *request)
         bool ok;
 
         if (request->kind == DiskRequest::kRead) {
-            ok = fANS.read(request->block + done, now) &&
+            ok = fANS.readVisible(request->block + done, now) &&
                 request->buffer->writeBytes(at, (const void *)fANS.data(), bytes) == bytes;
         } else {
             ok = request->buffer->readBytes(at, (void *)fANS.buffer(), bytes) == bytes &&
@@ -395,6 +399,16 @@ PDAppleNVMe::run(void)
         } else if (fANS.allowWrites(uuid)) {
             LOG("writes allowed only in blocks %llu to %llu", fANS.writeStart(),
                 fANS.writeStart() + fANS.writeBlocks() - 1);
+        }
+    }
+    UInt32 all = 0;
+
+    if (gpt && !(PE_parse_boot_argn("pdssdall", &all, sizeof(all)) && all != 0)) {
+        gpt = fANS.hideOthers();
+        if (gpt) {
+            LOG("%u of Apple's partitions hidden; pdssdall=1 shows them", fANS.hiddenCount());
+        } else {
+            LOG("cannot tell Apple's partitions apart, so nothing is shown");
         }
     }
     if (!gpt || !publishDisk()) {

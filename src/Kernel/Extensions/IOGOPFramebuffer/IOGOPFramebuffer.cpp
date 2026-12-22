@@ -1,4 +1,5 @@
 #include "IOGOPFramebuffer.h"
+#include "PDGOPPixels.h"
 
 #include <IOKit/pci/IOPCIDevice.h>
 #include <IOKit/IOUserClient.h>
@@ -512,6 +513,7 @@ IOGOPFramebuffer::start(IOService *provider)
     height = bootDisplay.v_height;
     pitch  = bootDisplay.v_rowBytes;
     bpp    = 32;
+    fDeep  = bootDisplay.v_depth == 30;
     fb0_publish((uint8_t *)fbBase, (size_t)pitch * height);
 
     // a compositor pauses the text console, the panic console still draws here. A drm driver that
@@ -523,8 +525,16 @@ IOGOPFramebuffer::start(IOService *provider)
         IOMemoryMap *panicMap = panicMemory->map(kIOMapAnywhere | kIOGOPFBMapCacheMode);
         panicMemory->release();
         if (panicMap != NULL)
-            vc_panic_console_set((vm_offset_t)panicMap->getVirtualAddress(), width, height, pitch, 32);
+            vc_panic_console_set((vm_offset_t)panicMap->getVirtualAddress(), width, height, pitch,
+                fDeep ? 30 : 32);
     }
+
+    showBesideNotch();
+
+    // a compositor draws 8 bits a channel, so on a 30-bit panel it always goes through the converting presenter,
+    // at half size where the panel is dense enough for that
+    if (fDeep && setDisplayMode(scaledAvailable() ? kScaledModeID : kDisplayModeID, kDepth) != kIOReturnSuccess)
+        IOLog("IOGOPFramebuffer: no memory to draw for the 30-bit panel, no desktop on it\n");
 
     DEBUG("framebuffer: %dx%d @ %p\n", width, height, fbBase);
     DEBUG("successfully started\n");
@@ -577,13 +587,23 @@ IOGOPFramebuffer::restoreConsole()
         IOLockUnlock(fScaleLock);
 
     nativeGeometry(&w, &h, &rowBytes);
+    // what a compositor left beside the camera housing and below the console's last row
+    if (consoleHeight != h && fVRAMMap != NULL) {
+        uint8_t *vram = (uint8_t *)fVRAMMap->getVirtualAddress();
+        const size_t above = (size_t)((uintptr_t)consoleBase - (uintptr_t)fbBase);
+        const size_t shown = (size_t)consoleHeight * rowBytes;
+
+        PDGOPClear(vram, above);
+        PDGOPClear(vram + above + shown, (size_t)h * rowBytes - above - shown);
+    }
+    h = consoleHeight;
     bzero(&video, sizeof(video));
     // bit 0 marks a physical address, the console maps it itself
-    video.v_baseAddr = (unsigned long)fbBase | 1;
+    video.v_baseAddr = (unsigned long)consoleBase | 1;
     video.v_rowBytes = rowBytes;
     video.v_width = w;
     video.v_height = h;
-    video.v_depth = bpp ? bpp : 32;
+    video.v_depth = fDeep ? 30 : bpp ? bpp : 32;
     video.v_display = kPEGraphicsMode;
     video.v_scale = kPEScaleFactor1x;
 
@@ -642,6 +662,7 @@ IOGOPFramebuffer::getPixelFormats()
             ret = IO16BitDirectPixels;
             break;
         case 24:
+        case 30:    // converted, see presentScaled
         case 32:
             ret = IO32BitDirectPixels;
             break;
@@ -668,6 +689,41 @@ IOGOPFramebuffer::nativeGeometry(uint32_t *w, uint32_t *h, uint32_t *rowBytes)
     *rowBytes = bootDisplay.v_rowBytes & 0x7fff;
 }
 
+// m1n1 hides the camera housing by handing on a framebuffer that starts 64 rows down, and u-boot then rounds
+// its size down to a megabyte, so the console gets 2560x1536 of the MacBook Air's 2560x1664. A compositor gets
+// the whole panel, all of it in the vram the firmware scans out, and the text console stays below the housing.
+// Only the geometry that boot chain gives on that board is taken, pdnotch=0 keeps to the console's rows
+static bool
+onMacBookAir()
+{
+    IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
+    OSData *compatible = root != NULL ? OSDynamicCast(OSData, root->getProperty("compatible")) : NULL;
+    static const char board[] = "J713AP";
+    const bool is = compatible != NULL && compatible->getLength() >= sizeof(board) &&
+        memcmp(compatible->getBytesNoCopy(), board, sizeof(board)) == 0;
+
+    OSSafeReleaseNULL(root);
+    return is;
+}
+
+void
+IOGOPFramebuffer::showBesideNotch()
+{
+    uint32_t on = 1;
+
+    consoleBase = fbBase;
+    consoleHeight = height;
+    PE_parse_boot_argn("pdnotch", &on, sizeof(on));
+    if (on == 0 || !fDeep || !onMacBookAir())
+        return;
+    if (!PDGOPNotchGeometry(width, height, pitch))
+        return;
+    fbBase = (void *)((uintptr_t)fbBase - (uintptr_t)kPDGOPNotchRows * pitch);
+    height = kPDGOPNotchPanelHeight;
+    setProperty("PDNotchHeight", kPDGOPNotchRows, 32);
+    IOLog("IOGOPFramebuffer: drawing beside the camera housing too, %ux%u\n", width, height);
+}
+
 // a retina panel's firmware mode is too dense to read at 1:1, half of it each way is offered as a second mode
 bool
 IOGOPFramebuffer::scaledAvailable()
@@ -678,24 +734,29 @@ IOGOPFramebuffer::scaledAvailable()
 bool
 IOGOPFramebuffer::scaledActive()
 {
-    return fMode == kScaledModeID;
+    return fMode == kScaledModeID || fDeep;
 }
 
 void
 IOGOPFramebuffer::scaledInfo(uint64_t *w, uint64_t *h, uint64_t *rowBytes)
 {
-    *w = width / 2;
-    *h = height / 2;
-    *rowBytes = (uint64_t)(width / 2) * 4;
+    const uint32_t divide = fMode == kScaledModeID ? 2 : 1;
+
+    *w = width / divide;
+    *h = height / divide;
+    *rowBytes = (uint64_t)(width / divide) * 4;
 }
 
 bool
 IOGOPFramebuffer::allocateScaled()
 {
-    const vm_size_t size = (vm_size_t)(width / 2) * 4 * (height / 2);
+    uint64_t w, h, rowBytes;
 
-    if (fShown != NULL)
+    scaledInfo(&w, &h, &rowBytes);
+    const vm_size_t size = (vm_size_t)(rowBytes * h);
+    if (fShown != NULL && fShown->getLength() == size)
         return true;
+    freeScaled();
     for (int i = 0; i < 2; i++)
         fScaled[i] = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
             kIODirectionInOut | kIOMemoryKernelUserShared, size, PAGE_SIZE);
@@ -733,7 +794,7 @@ IOGOPFramebuffer::scaledBuffer(uint32_t index)
     IOBufferMemoryDescriptor *buffer = NULL;
 
     IOLockLock(fScaleLock);
-    if (fMode == kScaledModeID && index < 2 && fScaled[index] != NULL) {
+    if (scaledActive() && index < 2 && fScaled[index] != NULL) {
         buffer = fScaled[index];
         buffer->retain();
     }
@@ -741,20 +802,21 @@ IOGOPFramebuffer::scaledBuffer(uint32_t index)
     return buffer;
 }
 
-// shows buffer index: each row that differs from what is on screen is doubled into vram, from its first to
-// its last changed pixel, so a frame costs one compare of the half-size image plus the pixels that changed
+// shows buffer index: each row that differs from what is on screen is written to vram, doubled and
+// converted as the mode and panel need, from its first to its last changed pixel, so a frame costs one compare
+// of the drawn image plus the pixels that changed
 IOReturn
 IOGOPFramebuffer::presentScaled(uint32_t index, uint64_t *sequence)
 {
-    const uint32_t sw = width / 2, sh = height / 2;
-
     if (index > 1)
         return kIOReturnBadArgument;
     IOLockLock(fScaleLock);
-    if (fMode != kScaledModeID || fScaled[index] == NULL || fVRAMMap == NULL || consoleRestored) {
+    if (!scaledActive() || fScaled[index] == NULL || fVRAMMap == NULL || consoleRestored) {
         IOLockUnlock(fScaleLock);
         return kIOReturnNotReady;
     }
+    const bool doubled = fMode == kScaledModeID;
+    const uint32_t sw = doubled ? width / 2 : width, sh = doubled ? height / 2 : height;
     const uint32_t *source = (const uint32_t *)fScaled[index]->getBytesNoCopy();
     uint32_t *shown = (uint32_t *)fShown->getBytesNoCopy();
     uint8_t *vram = (uint8_t *)fVRAMMap->getVirtualAddress();
@@ -772,13 +834,7 @@ IOGOPFramebuffer::presentScaled(uint32_t index, uint64_t *sequence)
             while (end > first && was[end - 1] == from[end - 1])
                 end--;
         }
-        uint64_t *top = (uint64_t *)(vram + (size_t)(2 * y) * pitch) + first;
-        uint64_t *bottom = (uint64_t *)(vram + (size_t)(2 * y + 1) * pitch) + first;
-        for (uint32_t x = first; x < end; x++) {
-            uint64_t pair = from[x] | ((uint64_t)from[x] << 32);
-            top[x - first] = pair;
-            bottom[x - first] = pair;
-        }
+        PDGOPWriteRow(vram, pitch, y, from, first, end, doubled, fDeep);
         memcpy(was + first, from + first, (size_t)(end - first) * 4);
     }
     fShownValid = true;
@@ -809,25 +865,29 @@ IOGOPFramebuffer::setDisplayMode(IODisplayModeID displayMode,
         if (!scaledAvailable() || fScaleLock == NULL)
             return kIOReturnUnsupportedMode;
         IOLockLock(fScaleLock);
+        const IODisplayModeID before = fMode;
+        fMode = kScaledModeID;
         bool ready = allocateScaled();
-        if (ready) {
-            fMode = kScaledModeID;
-            fShownValid = false;
-        }
+        if (!ready)
+            fMode = before;
+        fShownValid = false;
         IOLockUnlock(fScaleLock);
         PDDisplayModesPublish(this);
         IOLog("IOGOPFramebuffer: %ux%u drawn at %ux%u and doubled%s\n", width, height, width / 2, height / 2,
               ready ? "" : ", no memory for it");
         return ready ? kIOReturnSuccess : kIOReturnNoMemory;
     }
+    bool ready = true;
     if (fScaleLock != NULL) {
         IOLockLock(fScaleLock);
         fMode = kDisplayModeID;
         fShownValid = false;
+        if (fDeep)
+            ready = allocateScaled();
         IOLockUnlock(fScaleLock);
     }
     PDDisplayModesPublish(this);
-    return kIOReturnSuccess;
+    return ready ? kIOReturnSuccess : kIOReturnNoMemory;
 }
 
 // the descriptor carries write-combining itself: IOUserClient::mapClientMemory64 replaces the cache mode a
@@ -836,7 +896,7 @@ IOGOPFramebuffer::setDisplayMode(IODisplayModeID displayMode,
 IODeviceMemory *
 IOGOPFramebuffer::getApertureRange(IOPixelAperture)
 {
-    if (fMode == kScaledModeID && fScaledAperture != NULL) {
+    if (scaledActive() && fScaledAperture != NULL) {
         fScaledAperture->retain();
         return (IODeviceMemory *)fScaledAperture;
     }
@@ -914,6 +974,8 @@ IOGOPFramebuffer::getPixelInformation(IODisplayModeID      displayMode,
         w /= 2;
         h /= 2;
         rowBytes = w * 4;
+    } else if (fDeep) {
+        rowBytes = w * 4;
     }
 
     bzero( info, sizeof(*info));
@@ -946,6 +1008,7 @@ IOGOPFramebuffer::getPixelInformation(IODisplayModeID      displayMode,
             info->bitsPerComponent      = 5;
             break;
         case 24:
+        case 30:    // what the compositor draws, presentScaled converts it
         case 32:
             strlcpy(info->pixelFormat, IO32BitDirectPixels, sizeof(info->pixelFormat));
             info->pixelType     = kIORGBDirectPixels;
@@ -961,8 +1024,8 @@ IOGOPFramebuffer::getPixelInformation(IODisplayModeID      displayMode,
     return (kIOReturnSuccess);
 }
 
-// the presenter neuswc knows from PDDRMFramebuffer (type 'pdpf'), in the half-size mode only: the compositor
-// draws into the mapped buffer 0 or 1 and flips it, which doubles it into vram
+// the presenter neuswc knows from PDDRMFramebuffer (type 'pdpf'), in the half-size mode and on 30-bit
+// panels: the compositor draws into the mapped buffer 0 or 1 and flips it, which writes it to vram
 #define kGOPPresenterType 'pdpf'
 
 enum {

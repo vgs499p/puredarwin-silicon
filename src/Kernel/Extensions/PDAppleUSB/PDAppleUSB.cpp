@@ -4,8 +4,10 @@
  *
  * Each port is a DesignWare usb31 core behind two DARTs. m1n1 powers the PHY and routes the
  * core's SuperSpeed side to a dummy PIPE, which leaves a working USB 2 host; U-Boot uses the
- * ports in that state. This driver re-powers the port, puts its DARTs in bypass, resets the
- * core into host mode and publishes a "snps,dwc3" nub that RavynXHCIPort attaches to.
+ * ports in that state. This driver tells the port's power controller that the system is on, so
+ * that it powers devices, re-powers the port, puts its DARTs in bypass, resets the core into
+ * host mode and publishes a "snps,dwc3" nub that RavynXHCIPort attaches to. It then watches the
+ * power controllers and DARTs, and logs what they see.
  *
  * Off unless booted with pdusb=1. No interrupt is given to the nub, so the xhci is polled.
  */
@@ -15,6 +17,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include "PDTypeC.h"
 
 #define LOG(fmt, ...) IOLog("PDAppleUSB: " fmt "\n", ##__VA_ARGS__)
 
@@ -35,11 +38,17 @@
 #define kDARTParams4Streams 0x1ffu
 #define kDARTTLBCmd         0x80
 #define kDARTTLBCmdBusy     (1u << 31)
+#define kDARTError          0x100
+#define kDARTErrorFlag      (1u << 31)
+#define kDARTErrorAddrLo    0x170
+#define kDARTErrorAddrHi    0x174
 #define kDARTProtect        0x200
 #define kDARTProtectTCR     (1u << 0)
 #define kDARTEnableStreams  0xc00
 #define kDARTTCR(sid)       (0x1000 + 4 * (sid))
-#define kDARTTCRBypass      ((1u << 1) | (1u << 2))
+#define kDARTTCRTranslate   (1u << 0)
+#define kDARTTCRBypass      (1u << 1)
+#define kDARTTCRBypassDAPF  (1u << 2)   /* reads back 0 where there is no address filter to skip */
 #define kDARTSize           0x4000
 
 /* dwc3 global registers */
@@ -61,13 +70,17 @@ struct AppleUSBPort {
     UInt32 psCommon;    /* in the main PMGR */
     UInt32 psAON;       /* in the mini PMGR, as is psUSB */
     UInt32 psUSB;
+    UInt8 typeC;        /* SPMI address of the power controller */
 };
 
-/* usb@, iommu@ and power-controller@ nodes of the J713 device tree */
+/* usb@, iommu@, power-controller@ and usb-pd@ nodes of the J713 device tree */
 static const AppleUSBPort kPorts[] = {
-    { 0x402280000ULL, { 0x402f00000ULL, 0x402f80000ULL }, 0x378, 0xb0, 0xc0 },
-    { 0x40a280000ULL, { 0x40af00000ULL, 0x40af80000ULL }, 0x428, 0xb8, 0xc8 },
+    { 0x402280000ULL, { 0x402f00000ULL, 0x402f80000ULL }, 0x378, 0xb0, 0xc0, 0xc },
+    { 0x40a280000ULL, { 0x40af00000ULL, 0x40af80000ULL }, 0x428, 0xb8, 0xc8, 0xa },
 };
+
+#define kPortCount            (sizeof(kPorts) / sizeof(kPorts[0]))
+#define kPSTypeCBus         0x68        /* nub_spmi_a0 in the mini PMGR */
 
 class PDAppleXHCINub : public IOService
 {
@@ -86,6 +99,7 @@ private:
     void run(void);
     bool powerOn(volatile UInt8 *pmgr, UInt32 offset, const char *name);
     bool bypassDART(UInt64 phys);
+    void watch(PDTypeC *typeC, bool *present);
     bool startCore(UInt64 phys);
     bool publishNub(const AppleUSBPort &port);
 };
@@ -132,6 +146,12 @@ PDAppleUSB::powerOn(volatile UInt8 *pmgr, UInt32 offset, const char *name)
     return kPSActual(r32(pmgr, offset)) == kPSActive;
 }
 
+static bool
+bypassed(UInt32 tcr)
+{
+    return (tcr & (kDARTTCRBypass | kDARTTCRTranslate)) == kDARTTCRBypass;
+}
+
 bool
 PDAppleUSB::bypassDART(UInt64 phys)
 {
@@ -151,11 +171,11 @@ PDAppleUSB::bypassDART(UInt64 phys)
     if (!(params2 & kDARTParams2Bypass)) {
         LOG("dart has no bypass support; this port needs page tables (not done yet)");
     } else if (protect & kDARTProtectTCR) {
-        ok = (tcr0 & kDARTTCRBypass) == kDARTTCRBypass;
+        ok = bypassed(tcr0);
         LOG("dart is locked, %s", ok ? "already in bypass" : "not in bypass");
     } else {
         for (UInt32 sid = 0; sid < streams; sid++) {
-            w32(dart, kDARTTCR(sid), kDARTTCRBypass);
+            w32(dart, kDARTTCR(sid), kDARTTCRBypass | kDARTTCRBypassDAPF);
         }
         for (UInt32 sid = 0; sid < streams; sid += 32) {
             UInt32 left = streams - sid;
@@ -166,7 +186,11 @@ PDAppleUSB::bypassDART(UInt64 phys)
         for (int i = 0; i < 1000 && (r32(dart, kDARTTLBCmd) & kDARTTLBCmdBusy); i++) {
             IODelay(10);
         }
-        ok = (r32(dart, kDARTTCR(0)) & kDARTTCRBypass) == kDARTTCRBypass;
+        w32(dart, kDARTError, r32(dart, kDARTError));   /* old faults, so a new one stands out */
+        ok = streams != 0;
+        for (UInt32 sid = 0; sid < streams; sid++) {
+            ok = ok && bypassed(r32(dart, kDARTTCR(sid)));
+        }
         LOG("dart bypass %s, tcr0 0x%x", ok ? "on" : "did not stick", r32(dart, kDARTTCR(0)));
     }
     map->release();
@@ -229,13 +253,75 @@ PDAppleUSB::publishNub(const AppleUSBPort &port)
     return ok;
 }
 
+class TypeCRegs : public PDTypeCBus {
+public:
+    volatile UInt8 *regs;
+    UInt32 port;
+
+    uint32_t read32(uint32_t offset) override { return r32(regs, offset); }
+    void write32(uint32_t offset, uint32_t value) override { w32(regs, offset, value); }
+    void delayMS(uint32_t ms) override { IOSleep(ms); }
+    void log(const char *what, uint64_t value) override { LOG("port %u power: %s (0x%llx)", port, what, value); }
+};
+
+/* nothing here has an interrupt; once a second is enough to say what happened to a port */
+void
+PDAppleUSB::watch(PDTypeC *typeC, bool *present)
+{
+    IOMemoryMap *map[kPortCount][2] = {};
+    UInt32 last[kPortCount] = {};
+    UInt32 logged = 0;
+
+    for (UInt32 i = 0; i < kPortCount; i++) {
+        for (UInt32 d = 0; d < 2; d++) {
+            mapRegs(kPorts[i].dart[d], kDARTSize, &map[i][d]);
+        }
+    }
+    for (bool first = true; logged < 60; first = false) {
+        for (UInt32 i = 0; i < kPortCount; i++) {
+            UInt32 status;
+
+            if (present[i] && !typeC[i].status(&status)) {
+                present[i] = false;
+                LOG("port %u power: lost contact with its controller", i);
+            } else if (present[i] && (first || status != last[i])) {
+                LOG("port %u power: %s, %s power (0x%08x)", i, status & 1 ? "plugged in" : "empty",
+                    status & 0x20 ? "supplying" : "not supplying", status);
+                last[i] = status;
+                logged++;
+            }
+            for (UInt32 d = 0; d < 2; d++) {
+                volatile UInt8 *dart = map[i][d] != NULL ? (volatile UInt8 *)map[i][d]->getVirtualAddress() : NULL;
+                UInt32 error = dart != NULL ? r32(dart, kDARTError) : 0;
+
+                if (error & kDARTErrorFlag) {
+                    LOG("port %u dart %u fault 0x%08x at 0x%x%08x", i, d, error, r32(dart, kDARTErrorAddrHi),
+                        r32(dart, kDARTErrorAddrLo));
+                    w32(dart, kDARTError, error);
+                    logged++;
+                }
+            }
+        }
+        IOSleep(1000);
+    }
+    LOG("no more port messages will be logged");
+    for (UInt32 i = 0; i < kPortCount; i++) {
+        OSSafeReleaseNULL(map[i][0]);
+        OSSafeReleaseNULL(map[i][1]);
+    }
+}
+
 void
 PDAppleUSB::run(void)
 {
     /* mapping device memory before the platform expert is up deadlocks with it */
     OSDictionary *match = serviceMatching("IOPlatformExpert");
     IOService *platform = match != NULL ? waitForMatchingService(match, 30ULL * NSEC_PER_SEC) : NULL;
-    IOMemoryMap *mainMap = NULL, *miniMap = NULL;
+    IOMemoryMap *mainMap = NULL, *miniMap = NULL, *spmiMap = NULL;
+    PDTypeC typeC[kPortCount];
+    TypeCRegs regs[kPortCount];
+    bool present[kPortCount] = {};
+    UInt32 powered = 0;
 
     OSSafeReleaseNULL(match);
     if (platform == NULL) {
@@ -247,18 +333,39 @@ PDAppleUSB::run(void)
     volatile UInt8 *pmgrMain = mapRegs(kPMGRMain, kPMGRMainSize, &mainMap);
     volatile UInt8 *pmgrMini = mapRegs(kPMGRMini, kPMGRMiniSize, &miniMap);
 
-    for (UInt32 i = 0; pmgrMain != NULL && pmgrMini != NULL && i < sizeof(kPorts) / sizeof(kPorts[0]); i++) {
+    if (pmgrMain == NULL || pmgrMini == NULL) {
+        return;
+    }
+    if (powerOn(pmgrMini, kPSTypeCBus, "nub_spmi_a0")) {
+        volatile UInt8 *spmi = mapRegs(kPDTypeCSPMIPhys, kPDTypeCSPMISize, &spmiMap);
+
+        for (UInt32 i = 0; spmi != NULL && i < kPortCount; i++) {
+            regs[i].regs = spmi;
+            regs[i].port = i;
+            present[i] = typeC[i].open(&regs[i], kPorts[i].typeC);
+        }
+    }
+    for (UInt32 i = 0; i < kPortCount; i++) {
         const AppleUSBPort &port = kPorts[i];
 
         LOG("port %u", i);
-        if (powerOn(pmgrMain, port.psCommon, "atc_common") && powerOn(pmgrMini, port.psAON, "usb_aon") &&
-            powerOn(pmgrMini, port.psUSB, "usb") && bypassDART(port.dart[0]) && bypassDART(port.dart[1]) &&
-            startCore(port.core) && publishNub(port)) {
+        if (!powerOn(pmgrMain, port.psCommon, "atc_common") || !powerOn(pmgrMini, port.psAON, "usb_aon") ||
+            !powerOn(pmgrMini, port.psUSB, "usb")) {
+            LOG("port %u has no power", i);
+            continue;
+        }
+        powered++;
+        if (bypassDART(port.dart[0]) && bypassDART(port.dart[1]) && startCore(port.core) && publishNub(port)) {
             LOG("port %u handed to the xhci driver", i);
         } else {
             LOG("port %u stays off", i);
         }
     }
+    /* watching reads both ports' DARTs, so only when both are powered */
+    if (powered == kPortCount) {
+        watch(typeC, present);
+    }
+    OSSafeReleaseNULL(spmiMap);
     OSSafeReleaseNULL(mainMap);
     OSSafeReleaseNULL(miniMap);
 }

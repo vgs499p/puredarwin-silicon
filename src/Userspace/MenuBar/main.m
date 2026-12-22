@@ -12,6 +12,7 @@
 #import "PDMenuServer.h"
 #import "MenuBarView.h"
 #include <dlfcn.h>
+#include <IOKit/IOKitLib.h>
 #include <errno.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
@@ -36,6 +37,35 @@ uint32_t notify_check(int token, int *check);
 #include <sys/sysctl.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+
+// the display driver says how tall the camera housing is in panel pixels, the bar covers it at the scale in use
+int PDMenuBarHeight(void)
+{
+    static int height;
+    io_iterator_t iter;
+    io_service_t service;
+
+    if (height != 0)
+        return height;
+    height = 26;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("IOGOPFramebuffer"), &iter) != KERN_SUCCESS)
+        return height;
+    while ((service = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+        CFTypeRef rows = IORegistryEntryCreateCFProperty(service, CFSTR("PDNotchHeight"), kCFAllocatorDefault, 0);
+        int panel = 0;
+
+        if (rows != NULL && CFGetTypeID(rows) == CFNumberGetTypeID())
+            CFNumberGetValue(rows, kCFNumberIntType, &panel);
+        if (rows != NULL)
+            CFRelease(rows);
+        // the driver's default mode there is half size, PDMenuBarHeight counts its points
+        if (panel / 2 > height && panel <= 256)
+            height = panel / 2;
+        IOObjectRelease(service);
+    }
+    IOObjectRelease(iter);
+    return height;
+}
 
 @interface NSMenu (PDCancelTracking)
 + (void)_pdCancelTracking;

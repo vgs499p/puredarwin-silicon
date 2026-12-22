@@ -673,14 +673,21 @@ static const uint8_t kLinuxType[16] = {
     0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4
 };
 
-bool
-PDAppleANS::allowWrites(const uint8_t uuid[16])
-{
-    const uint32_t entry = 128;
-    uint64_t firstUsable, lastUsable, table, start = 0, blocks = 0;
-    uint32_t count, tableCRC, headerCRC, headerSize, tableBlocks, found = 0, matches = 0;
+/* C12A7328-F81F-11D2-BA4B-00A0C93EC93B */
+static const uint8_t kEFIType[16] = {
+    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b
+};
 
-    fWriteStart = fWriteBlocks = 0;
+#define kPartitionEntry     128
+
+bool
+PDAppleANS::readPartitions(void)
+{
+    const uint32_t entry = kPartitionEntry;
+    uint64_t firstUsable, lastUsable, table;
+    uint32_t count, tableCRC, headerCRC, headerSize, tableBlocks, found = 0;
+
+    fPartitionCount = 0;
     if (!read(1, 1)) {
         return false;
     }
@@ -697,7 +704,8 @@ PDAppleANS::allowWrites(const uint8_t uuid[16])
     count = get<uint32_t>(fData, 80);
     tableCRC = get<uint32_t>(fData, 88);
     if (get<uint32_t>(fData, 84) != entry || count == 0 || count > sizeof(fPartitions) / sizeof(fPartitions[0]) ||
-        lastUsable >= fBlockCount || firstUsable > lastUsable) {
+        lastUsable >= fBlockCount || firstUsable > lastUsable || table < 2 || table >= firstUsable ||
+        (count * entry + fBlockSize - 1) / fBlockSize > firstUsable - table) {
         say("unexpected partition table layout; staying read-only");
         return false;
     }
@@ -708,18 +716,20 @@ PDAppleANS::allowWrites(const uint8_t uuid[16])
     }
     for (uint32_t i = 0; i < count; i++) {
         const uint32_t at = i * entry;
-        bool isLinux = true;
+        bool isLinux = true, isEFI = true;
 
         if (get<uint64_t>(fData, at) == 0 && get<uint64_t>(fData, at + 8) == 0) {
             continue;
         }
         for (uint32_t b = 0; b < 16; b++) {
             isLinux = isLinux && fData.va[at + b] == kLinuxType[b];
+            isEFI = isEFI && fData.va[at + b] == kEFIType[b];
         }
         Partition &p = fPartitions[found++];
         p.first = get<uint64_t>(fData, at + 32);
         p.last = get<uint64_t>(fData, at + 40);
         p.linux = isLinux;
+        p.efi = isEFI;
         if (p.first < firstUsable || p.last > lastUsable || p.first > p.last) {
             say("partition %u is out of bounds; staying read-only", i + 1);
             return false;
@@ -734,6 +744,125 @@ PDAppleANS::allowWrites(const uint8_t uuid[16])
                 return false;
             }
         }
+    }
+    fPartitionCount = found;
+    fTableEntries = count;
+    fTableBlocks = tableBlocks;
+    fTable = table;
+    fFirstUsable = firstUsable;
+    return true;
+}
+
+bool
+PDAppleANS::hideOthers(void)
+{
+    const uint32_t size = 64 * 1024;
+    uint32_t bytes, headerSize;
+
+    /* from here on nothing is in sight until the masked table is complete */
+    fHiding = true;
+    fHiddenCount = 0;
+    if (!readPartitions()) {
+        fPartitionCount = 0;
+        fFirstUsable = 0;
+        return false;
+    }
+    bytes = fTableBlocks * fBlockSize;
+    if (fBlockSize + bytes > size || (fMasked.va == nullptr && !fBus->allocate(&fMasked, size))) {
+        fPartitionCount = 0;
+        fFirstUsable = 0;
+        return false;
+    }
+    for (uint32_t i = 0; i < bytes; i++) {
+        fMasked.va[fBlockSize + i] = fData.va[i];
+    }
+    for (uint32_t i = 0; i < fTableEntries; i++) {
+        uint32_t at = i * kPartitionEntry;
+        bool show = false, used = false;
+
+        for (uint32_t k = 0; k < fPartitionCount; k++) {
+            const Partition &p = fPartitions[k];
+
+            if (p.first == get<uint64_t>(fData, at + 32) && p.last == get<uint64_t>(fData, at + 40)) {
+                used = true;
+                show = p.linux || p.efi;
+            }
+        }
+        fHiddenCount += used && !show;
+        for (uint32_t b = 0; !show && b < kPartitionEntry; b++) {
+            fMasked.va[fBlockSize + at + b] = 0;
+        }
+    }
+    if (!read(1, 1)) {
+        fPartitionCount = 0;
+        fFirstUsable = 0;
+        return false;
+    }
+    for (uint32_t i = 0; i < fBlockSize; i++) {
+        fMasked.va[i] = fData.va[i];
+    }
+    headerSize = get<uint32_t>(fMasked, 12);
+    put<uint32_t>(fMasked, 88, crc32(fMasked.va + fBlockSize, fTableEntries * kPartitionEntry, ~0u - 8));
+    put<uint32_t>(fMasked, 16, crc32(fMasked.va, headerSize, 16));
+    return true;
+}
+
+bool
+PDAppleANS::visible(uint64_t block, uint64_t blocks) const
+{
+    if (blocks == 0 || block >= fBlockCount || blocks > fBlockCount - block) {
+        return false;
+    }
+    if (!fHiding || (block < fFirstUsable && blocks <= fFirstUsable - block)) {
+        return true;
+    }
+    for (uint32_t i = 0; i < fPartitionCount; i++) {
+        const Partition &p = fPartitions[i];
+
+        if ((p.linux || p.efi) && block >= p.first && block <= p.last && blocks <= p.last - block + 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+PDAppleANS::readVisible(uint64_t block, uint32_t blocks)
+{
+    if (!visible(block, blocks) || !read(block, blocks)) {
+        return false;
+    }
+    for (uint32_t i = 0; fHiding && i < blocks && block + i < fFirstUsable; i++) {
+        uint64_t b = block + i;
+        uint32_t from;
+
+        if (b == 1) {
+            from = 0;
+        } else if (b >= fTable && b < fTable + fTableBlocks) {
+            from = (uint32_t)(b - fTable + 1) * fBlockSize;
+        } else {
+            continue;
+        }
+        for (uint32_t k = 0; k < fBlockSize; k++) {
+            fData.va[i * fBlockSize + k] = fMasked.va[from + k];
+        }
+    }
+    return true;
+}
+
+bool
+PDAppleANS::allowWrites(const uint8_t uuid[16])
+{
+    uint64_t start = 0, blocks = 0;
+    uint32_t matches = 0;
+
+    fWriteStart = fWriteBlocks = 0;
+    if (!readPartitions()) {
+        return false;
+    }
+    for (uint32_t i = 0; i < fPartitionCount; i++) {
+        const Partition &p = fPartitions[i];
+
         if (!p.linux || (p.last - p.first + 1) * fBlockSize < 1024 * 1024) {
             continue;
         }

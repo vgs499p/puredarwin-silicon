@@ -1,4 +1,5 @@
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/graphics/IOFramebuffer.h>
@@ -21,7 +22,12 @@ private:
     bool          drmHandedOver;
     bool          consoleRestored;
 
+    // where the text console draws, the same as fbBase and height unless showBesideNotch() grew those
+    void         *consoleBase;
+    UInt32        consoleHeight;
+
     void restoreConsole();
+    void showBesideNotch();
 
     static bool drmPublished(void *target, void *ref, IOService *fb, IONotifier *notifier);
     static void drmTimedOut(thread_call_param_t self, thread_call_param_t);
@@ -36,6 +42,7 @@ private:
     IOMemoryDescriptor       *fVRAM;
     IOMemoryMap              *fVRAMMap;
     bool                      fShownValid;
+    bool                      fDeep;     // the panel takes x2r10g10b10, frames are converted on the way
     uint64_t                  fFlips;
 
     void nativeGeometry(uint32_t *w, uint32_t *h, uint32_t *rowBytes);

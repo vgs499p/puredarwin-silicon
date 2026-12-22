@@ -273,6 +273,7 @@ private:
     IOMemoryMap *fSMCMap, *fSMCSRAMMap;
     PDKernelSMCBus fSMCBus;
     PDAppleSMC fSMC;
+    bool    fSMCFree;
 
     /* RTKit */
     UInt64  fEndpoints[4];
@@ -346,6 +347,7 @@ private:
     bool    resetInterface(UInt8 index, UInt8 state);
     bool    holdTouchReset(void);
     void    startTrackpad(UInt8 index);
+    void    releaseSMC(void);
     void    trackpadInput(MTPIface *iface, const UInt8 *report, UInt32 length);
     void    pump(void);
     bool    pumpUntil(bool *flag, UInt32 timeoutMs);
@@ -1206,6 +1208,16 @@ PDAppleMTP::resetInterface(UInt8 index, UInt8 state)
     return commCmd(msg, sizeof(msg)) >= 0;
 }
 
+/* PDApplePCIe waits for this: the SMC takes one user at a time */
+void
+PDAppleMTP::releaseSMC(void)
+{
+    if (!fSMCFree) {
+        fSMCFree = true;
+        publishResource("PDAppleSMCFree", kOSBooleanTrue);
+    }
+}
+
 void
 PDAppleMTP::startTrackpad(UInt8 index)
 {
@@ -1280,6 +1292,9 @@ PDAppleMTP::trackpadInput(MTPIface *iface, const UInt8 *report, UInt32 length)
             LOG("trackpad: %u finger(s), buttons 0x%x, move %d,%d, scroll %d", kept, reports[i][1],
                 (SInt16)(reports[i][2] | (reports[i][3] << 8)), (SInt16)(reports[i][4] | (reports[i][5] << 8)),
                 (SInt8)reports[i][6]);
+            if (fTouchLogged == 40) {
+                LOG("trackpad: still working, but no more touches will be logged");
+            }
         }
         fTouchButtons = reports[i][1];
         iface->hid->input(reports[i], sizeof(reports[i]));
@@ -1370,6 +1385,10 @@ PDAppleMTP::run(void)
         if (touch > 0 && fIfaces[touch].initDone && !fIfaces[touch].published && kbd > 0 && fIfaces[kbd].published) {
             fIfaces[touch].published = true;    /* one try */
             startTrackpad(touch);
+            releaseSMC();
+        } else if (!fSMCFree && waited > 15000) {
+            if (touch > 0) fIfaces[touch].published = true;     /* too late: the SMC is given away */
+            releaseSMC();
         }
 
         IOSleep(5);
@@ -1381,6 +1400,7 @@ void
 PDAppleMTP::threadMain(void *arg, wait_result_t)
 {
     ((PDAppleMTP *)arg)->run();
+    ((PDAppleMTP *)arg)->releaseSMC();
     thread_terminate(current_thread());
 }
 

@@ -8,7 +8,9 @@
 
 #import <AppKit/AppKit.h>
 
-#define MenuBarHeight 26
+// 26, or as tall as the camera housing where the screen has one, so the bar fills the strip beside it
+int PDMenuBarHeight(void);
+#define MenuBarHeight PDMenuBarHeight()
 
 @class MenuBarView;
 

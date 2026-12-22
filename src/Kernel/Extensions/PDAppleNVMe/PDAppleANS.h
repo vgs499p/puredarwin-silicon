@@ -6,6 +6,9 @@
  * macOS is on the same disk, so it is read-only until allowWrites() finds the one partition that
  * is PureDarwin's root. After that, Write is checked against that partition right where commands
  * are issued, whatever the layers above asked for. No command here trims, formats or deletes.
+ *
+ * hideOthers() also takes Apple's partitions (iBoot's system container, macOS, Recovery) out of
+ * the partition table that readVisible() shows, and refuses to read their blocks.
  */
 #ifndef PD_APPLE_ANS_H
 #define PD_APPLE_ANS_H
@@ -51,6 +54,12 @@ public:
      */
     bool allowWrites(const uint8_t uuid[16]);
     bool writable(uint64_t block, uint64_t blocks) const;
+    /* leaves only EFI and Linux partitions in sight; false, with nothing in sight, if the table is unsound */
+    bool hideOthers(void);
+    bool visible(uint64_t block, uint64_t blocks) const;
+    uint32_t hiddenCount(void) const { return fHiddenCount; }
+    /* read() for everything outside this driver: visible blocks only, with the hidden partitions left out */
+    bool readVisible(uint64_t block, uint32_t blocks);
     bool anyWritable(void) const { return fWriteBlocks != 0; }
     uint64_t writeStart(void) const { return fWriteStart; }
     uint64_t writeBlocks(void) const { return fWriteBlocks; }
@@ -95,7 +104,11 @@ private:
     uint32_t fMaxTransfer, fBlockSize;
     uint64_t fBlockCount;
     uint64_t fWriteStart, fWriteBlocks;
-    struct Partition { uint64_t first, last; bool linux; } fPartitions[128];
+    struct Partition { uint64_t first, last; bool linux, efi; } fPartitions[128];
+    uint32_t fPartitionCount, fTableEntries, fTableBlocks, fHiddenCount;
+    uint64_t fTable, fFirstUsable;
+    ANSMemory fMasked;                  /* the header block, then the table, as others see them */
+    bool fHiding;
     char fModel[41], fFirmware[9];
 
     void say(const char *format, ...) __attribute__((format(printf, 2, 3)));
@@ -118,6 +131,8 @@ private:
     bool execute(Queue *queue, const Command &command);
     bool transfer(uint8_t opcode, uint64_t block, uint32_t blocks);
     bool mayIssue(const Command &command) const;
+    /* on success the table is still in data() */
+    bool readPartitions(void);
 };
 
 #endif
