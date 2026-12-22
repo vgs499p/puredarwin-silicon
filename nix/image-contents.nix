@@ -53,8 +53,10 @@
 , kernelDsymBuild
 , kernelSource
 , kextsArm64Build
+, agxStartArm64Build ? null
 , drmMsmArm64Build ? null
 , drmPanfrostArm64Build ? null
+, drmAsahiArm64Build ? null
 , drmNouveauArm64Build ? null
 , nouveauFirmwareGm20b ? null
 , tegra210XusbFirmware ? null
@@ -729,7 +731,7 @@ let
       xnuLoaderArm64J713 = (makeXnuLoaderHostBuild
         (xnu-loader.packages.${system}.arm64-virt.override { platform = "generic"; })
         pkgs.pkgsCross.aarch64-multiplatform).overrideAttrs (old: {
-          patches = (old.patches or []) ++ [ ./j713-loader.patch ./j713-loader-smp.patch ./j713-loader-fdt.patch ];
+          patches = (old.patches or []) ++ [ ./j713-loader.patch ./j713-loader-smp.patch ./j713-loader-fdt.patch ./j713-loader-root.patch ./j713-loader-wifi.patch ];
           cmakeFlags = (old.cmakeFlags or []) ++ [ "-DCMAKE_C_FLAGS=-DXNU_LOADER_J713" ];
         });
       xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
@@ -763,7 +765,24 @@ let
       # the A733 kernel: VIRT with an E and a P cluster for the AMP (Edge) scheduler
       kcArm64A733ReleaseBuild = boardKc "virtamp" kernelArm64VirtAmpBuild { };
       # M1 for darwin-vm: the virt collection's kexts over the T8103 kernel, same large-memory base
-      kcArm64T8132DebugBuild = boardKc "t8132" kernelArm64T8132DebugBuild { };
+      kcArm64T8132DebugBuild = boardKc "t8132" kernelArm64T8132DebugBuild {
+        # the MacBook Air's Wi-Fi, on the 802.11 family
+        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" ];
+      };
+      # with the GPU's settings from Gravity Linux: GPL-2.0-only beside XNU's APSL, for your own Mac, not to be given out
+      kcArm64T8132AgxBuild = boardKc "t8132" kernelArm64T8132DebugBuild {
+        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" ]
+          ++ [ "${agxStartArm64Build}/System/Library/Extensions/PDAppleAGXStart.kext" ];
+      };
+      # the same with the driver Mesa talks to
+      kcArm64T8132MesaBuild = boardKc "t8132" kernelArm64T8132DebugBuild {
+        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" ]
+          ++ [
+            "${agxStartArm64Build}/System/Library/Extensions/PDAppleAGXStart.kext"
+            "${drmAsahiArm64Build}/System/Library/Extensions/PDDRMDri.kext"
+            "${drmAsahiArm64Build}/System/Library/Extensions/PDDRMasahi.kext"
+          ];
+      };
       kcArm64T8103DebugBuild = boardKc "t8103" kernelArm64T8103DebugBuild { };
       kcArm64T8010DebugBuild = boardKc "t8010" kernelArm64T8010DebugBuild { };
       # the A9 (S8000) collection for Inferno's s8000 machine, the same kext set as T8010
@@ -885,6 +904,28 @@ let
           "AppleUSBEHCI" "AppleUSBOHCI" "PDFBSDem"
         ];
       };
+      # the M4 MacBook Air (j713): the minimal root plus fastfetch, which the autologin shell runs once so the
+      # screen shows the system came up even before the keyboard has a driver
+      netbootArm64T8132Build = netbootArm64VirtMinimalBuild.override {
+        kc = kcArm64T8132DebugBuild;
+        xnuLoader = xnuLoaderArm64J713;
+        extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build fastfetchNoGLArm64Build ];
+        bootArgs = "-v debug=0x21c keepsyms=1 gopconsole=1 serial_video_mirror=1 -nogzalloc_mode no_interrupt_masked_debug=1 rd=md0 cpus=1 enable_sme=0 pdmtp=1";
+        stagingHook = ''
+          cat >> $staging/etc/zprofile <<'EOF'
+      # j713 bring-up: show the system on the console at the first login
+      if [[ $TTY == /dev/console && ! -e /tmp/.pd-fastfetch-shown ]]; then
+        : > /tmp/.pd-fastfetch-shown
+        command -v fastfetch >/dev/null && fastfetch
+      fi
+      EOF
+        '';
+      };
+      # after the tx1 bundle's own neuswc.env, whose SWC_WAIT_HW_FB waits two minutes for a display driver
+      j713NeuswcEnv = pkgs.runCommand "puredarwin-j713-neuswc-env" { } ''
+        mkdir -p $out/etc
+        printf '%s\n' 'NEUSWC_ENV="ARGON_GFX=cpu"' 'NEUSWC_LOG=/var/log/neuswc.log' > $out/etc/neuswc.env
+      '';
       # No display driver yet, so neuswc composites on the CPU into IOGOPFramebuffer
       yogaNeuswcEnv = pkgs.runCommand "puredarwin-yoga-neuswc-env" { } ''
         mkdir -p $out/etc
@@ -2728,24 +2769,18 @@ EOF
       image-arm64-bcm2837 = imageArm64Bcm2837Build;
       image-arm64-virt-minimal = imageArm64VirtMinimalBuild;
       image-arm64-virt-pdpolyglot = imageArm64VirtPdpolyglotBuild;
-      # the M4 MacBook Air (j713): the minimal root plus fastfetch, which the autologin shell runs once so the
-      # screen shows the system came up even before the keyboard has a driver
-      netboot-arm64-t8132 = netbootArm64VirtMinimalBuild.override {
-        kc = kcArm64T8132DebugBuild;
-        xnuLoader = xnuLoaderArm64J713;
-        extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build fastfetchNoGLArm64Build ];
-        bootArgs = "-v debug=0x21c keepsyms=1 gopconsole=1 serial_video_mirror=1 -nogzalloc_mode no_interrupt_masked_debug=1 rd=md0 cpus=1 enable_sme=0 pdmtp=1";
-        stagingHook = ''
-          cat >> $staging/etc/zprofile <<'EOF'
-      # j713 bring-up: show the system on the console at the first login
-      if [[ $TTY == /dev/console && ! -e /tmp/.pd-fastfetch-shown ]]; then
-        : > /tmp/.pd-fastfetch-shown
-        command -v fastfetch >/dev/null && fastfetch
-      fi
-      EOF
-        '';
-      };
+      netboot-arm64-t8132 = netbootArm64T8132Build;
+      # the same root with the Argon desktop, composited on the CPU into IOGOPFramebuffer: the compact bundle the
+      # jetson tx1 uses, without the swift runtime, wine and metal the X13s's desktop brings
+      netboot-arm64-t8132-desktop = netbootArm64T8132Build.override (old: {
+        extraPackages = old.extraPackages ++ lib.optional (tx1DesktopArm64Bundle != null) tx1DesktopArm64Bundle
+          ++ [ foundationArm64Build j713NeuswcEnv ];
+        ramdiskMB = 1536;
+      });
       kc-arm64-t8132-debug = kcArm64T8132DebugBuild;
+      kc-arm64-t8132-agx = kcArm64T8132AgxBuild;
+      kc-arm64-t8132-mesa = kcArm64T8132MesaBuild;
+      agx-start-arm64 = agxStartArm64Build;
       netboot-arm64-virt-minimal = netbootArm64VirtMinimalBuild;
       image-arm64-virt-minimal-release = imageArm64VirtMinimalReleaseBuild;
       image-arm64-virt-wayland = imageArm64VirtWaylandBuild;

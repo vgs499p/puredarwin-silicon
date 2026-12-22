@@ -23,6 +23,7 @@
 , kernelSource
 , kextsSource
 , kextsOnlySource
+, agxStartSource
 , kextsOnlyArgs
 , xnuHeadersArm64Build
 , launchctlBuild
@@ -403,6 +404,18 @@ let
     withX11 = false;
     libdrmAmdgpu = libdrmDriArm64Build;
     mesaClcTools = mesaAsahiNativeTools;
+  };
+  # Gravity Linux's Mesa for the M4 (PDDRMasahi)
+  mesaGravityNativeTools = pkgs.callPackage ./pkgs/mesa/mesa-pvr-native-tools.nix {
+    inherit (mesaGravityArm64Build) src version;
+    driver = "gravity";
+  };
+  mesaGravityArm64Build = mesaArm64Build.override {
+    withGravityDrm = true;
+    withX11 = false;
+    llvm = null;
+    libdrmAmdgpu = libdrmDriArm64Build;
+    mesaClcTools = mesaGravityNativeTools;
   };
   pdgltriMsmArm64Build = mkArm64Build ./pkgs/gpu/pdgltri.nix { mesa = mesaMsmArm64Build; };
   # gallium panfrost for the h616/h618 mali-g31 on PDDRMpanfrost
@@ -2233,7 +2246,7 @@ EOF
       "IO80211Family.kext" "PDQwx.kext"
       "PDTegraSDMMC.kext" "PDSun50iSD.kext"
       "PDI2CFamily.kext" "PDQcomTLMM.kext" "PDQcomGeniI2C.kext" "PDGadgetFamily.kext" "PDQcomUSB.kext" "PDTegraUSB.kext" "PDI2CHID.kext"
-      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext"
+      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext" "PDApplePCIe.kext"
       "PDPowerVR.kext" "PDSun60iDisplay.kext" "PDTegraDisplay.kext" "PDTegraXUSB.kext" "PDUSBNCM.kext"
       # the bundle ids Inferno's s8000 kernel patcher looks up
       "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
@@ -2246,7 +2259,7 @@ EOF
       "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
       "PDTegraSDMMC.kext" "PDSun50iSD.kext"
       "PDI2CFamily.kext" "PDQcomTLMM.kext" "PDQcomGeniI2C.kext" "PDGadgetFamily.kext" "PDQcomUSB.kext" "PDTegraUSB.kext" "PDI2CHID.kext"
-      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext"
+      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext" "PDApplePCIe.kext"
       "PDPowerVR.kext" "PDSun60iDisplay.kext" "PDTegraDisplay.kext" "PDTegraXUSB.kext" "PDUSBNCM.kext"
       "IOPCIFamily.kext" "IOStorageFamily.kext" "IOCDStorageFamily.kext"
       "IODVDStorageFamily.kext" "IOBDStorageFamily.kext" "IOVirtIOFamily.kext"
@@ -2271,6 +2284,26 @@ EOF
     puredarwinArch = "arm64";
     inherit arm64CrossToolchain;
   } // kextsOnlyArgs xnuHeadersArm64Build);
+  # the M4 GPU's settings, from Gravity Linux's driver: GPL-2.0-only, so in no image by default
+  agxStartRust = pkgs.runCommand "puredarwin-agx-start-rust-0.1" { meta.license = lib.licenses.gpl2Only; } ''
+    sh ${../addons-gpl/PDAppleAGXStart}/build-rust.sh ${pkgs.rustc}/bin/rustc ${pkgs.rustPlatform.rustLibSrc} build
+    install -Dm644 build/libagxstart.a $out/libagxstart.a
+  '';
+  agxStartArm64Build = (mkPureDarwinBuild ({
+    pname = "puredarwin-agx-start-arm64";
+    src = agxStartSource;
+    buildTargets = [ "PDAppleAGXStart.kext" ];
+    enableUserspace = false;
+    installUserland = false;
+    installKernel = false;
+    installKexts = true;
+    installKextNames = [ "PDAppleAGXStart.kext" ];
+    enableIOGraphicsFamily = true;
+    puredarwinArch = "arm64";
+    inherit arm64CrossToolchain;
+  } // kextsOnlyArgs xnuHeadersArm64Build // {
+    extraCmakeFlags = (kextsOnlyArgs xnuHeadersArm64Build).extraCmakeFlags ++ [ "-DPUREDARWIN_AGX_START=${agxStartRust}" ];
+  })).overrideAttrs (old: { meta = old.meta // { license = lib.licenses.gpl2Only; }; });
   # ARM64 minimal mirrors the x86 minimal split: native libSystem,
   # launchd/launchctl, and the CLI userland are present alongside the
   # ARM64 kernel and kexts. Keep the kernel payload separate so this
@@ -2745,6 +2778,8 @@ in
     sun50iGlRootArm64Bundle
     sun50iDhcpArm64Bundle
     mesaAsahiArm64Build
+    mesaGravityArm64Build
+    mesaGravityNativeTools
     mesaNouveauArm64Build
     tx1GlRootArm64Bundle
     pdgltriNouveauArm64Build
@@ -2858,6 +2893,7 @@ in
     launchdArmv6Build
     userlandArm32Bcm2835Build
     kextsArm64Build
+    agxStartArm64Build
     splitBaseSystemArm64VirtMinimal
     splitBaseSystemArm64VirtMinimalRelease
     splitBaseSystemArm64VirtUserland

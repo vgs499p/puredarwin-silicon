@@ -1,0 +1,55 @@
+--- a/src/gravity/lib/agx_bo.c
++++ b/src/gravity/lib/agx_bo.c
+@@ -9,6 +9,7 @@
+ #include <inttypes.h>
+ #include <stdlib.h>
+ #include <sys/mman.h>
++#include "util/detect_os.h"
+ #include <unistd.h>
+ #include "util/u_debug.h"
+ 
+@@ -702,8 +703,20 @@
+             struct agx_bo *bo =
+                list_first_entry(&dev->bo_cache.lru, struct agx_bo, lru_link);
+             struct timespec expiry = {.tv_sec = bo->last_used + 3};
++#if DETECT_OS_APPLE
++            /* no pthread_condattr_setclock: wait for the time that is left */
++            struct timespec now;
++            clock_gettime(CLOCK_MONOTONIC, &now);
++            int64_t left = (int64_t)(expiry.tv_sec - now.tv_sec) * 1000000000 - now.tv_nsec;
++            if (left > 0) {
++               expiry = (struct timespec){left / 1000000000, left % 1000000000};
++               pthread_cond_timedwait_relative_np(&dev->bo_cache.cond,
++                                                  &dev->bo_cache.lock, &expiry);
++            }
++#else
+             pthread_cond_timedwait(&dev->bo_cache.cond, &dev->bo_cache.lock,
+                                    &expiry);
++#endif
+          }
+       }
+       pthread_mutex_unlock(&dev->bo_cache.lock);
+@@ -717,7 +730,9 @@
+    pthread_mutex_init(&dev->bo_cache.lock, NULL);
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
++#if !DETECT_OS_APPLE
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++#endif
+    pthread_cond_init(&dev->bo_cache.cond, &attr);
+    pthread_condattr_destroy(&attr);
+    pthread_cond_init(&dev->bo_map_cond, NULL);
+--- a/src/gravity/vulkan/agx_timeline.c
++++ b/src/gravity/vulkan/agx_timeline.c
+@@ -70,7 +70,11 @@
+  uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f,uint64_t g) {
+  uint64_t i=__atomic_fetch_add(&header->written,1,__ATOMIC_RELAXED);
+  if (i>=header->capacity) {__atomic_fetch_add(&header->dropped,1,__ATOMIC_RELAXED);return;}
++#ifdef __APPLE__
++ if (!thread_id) { uint64_t tid; pthread_threadid_np(NULL,&tid); thread_id=tid; }
++#else
+  if (!thread_id) thread_id=syscall(SYS_gettid);
++#endif
+  struct tl_record *r=&records[i];
+  r->stamp=stamp;r->id=id;r->a=a;r->b=b;r->c=c;r->d=d;r->e=e;r->f=f;r->g=g;
+  r->pid=header->pid;r->tid=thread_id;r->type=type;r->flags=flags;

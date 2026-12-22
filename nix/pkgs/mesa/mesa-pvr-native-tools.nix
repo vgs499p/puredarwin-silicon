@@ -23,9 +23,9 @@
 let
   pythonEnv = python3.withPackages (ps: [ ps.mako ps.pyyaml ps.packaging ]);
   clangLib = lib.getLib llvmPackages.clang-unwrapped;
-  precompiler = if driver == "asahi" then "asahi_clc" else if driver == "panfrost" then "panfrost_compile" else "pco_clc";
+  precompiler = if driver == "asahi" then "asahi_clc" else if driver == "gravity" then "gravity_clc" else if driver == "panfrost" then "panfrost_compile" else "pco_clc";
 in
-stdenv.mkDerivation {
+stdenv.mkDerivation ({
   pname = if driver == "imagination" then "mesa-pvr-native-tools" else "mesa-${driver}-native-tools";
   inherit version src;
 
@@ -39,7 +39,7 @@ stdenv.mkDerivation {
     llvmPackages.libllvm
     spirv-llvm-translator
     spirv-tools
-    libdrm
+  ] ++ lib.optional (!stdenv.hostPlatform.isDarwin) libdrm ++ [
     zlib
     expat
   ];
@@ -80,6 +80,19 @@ stdenv.mkDerivation {
     "-Dbuild-tests=false"
   ];
 
+} // lib.optionalAttrs stdenv.hostPlatform.isDarwin {
+  # a Mac has no libdrm, and these tools do without it: only they are built there, not the driver
+  buildPhase = ''
+    runHook preBuild
+    ninja src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/${driver}/clc/${precompiler}
+    runHook postBuild
+  '';
+  installPhase = ''
+    runHook preInstall
+    install -Dm755 -t $out/bin src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/${driver}/clc/${precompiler}
+    runHook postInstall
+  '';
+} // {
   # only the build-time tools are wanted, the native driver is a by-product
   postInstall = ''
     find $out -mindepth 1 -maxdepth 1 ! -name bin -exec rm -rf {} +
@@ -91,4 +104,4 @@ stdenv.mkDerivation {
     license = licenses.mit;
     platforms = platforms.unix;
   };
-}
+})

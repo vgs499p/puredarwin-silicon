@@ -110,6 +110,19 @@ let
       ../src/Libraries/PDSurface/include
     ];
   };
+  # the same with the GPL-2.0-only GPU add-on
+  agxStartSource = fs.toSource {
+    root = ../.;
+    fileset = fs.unions [
+      kextsOnlyFiles
+      ../projects
+      ../src/Kernel/Extensions
+      ../addons-gpl/PDAppleAGXStart
+      ../src/Kernel/fbsdkpi
+      (headersIn ../src/Libraries/libsandbox)
+      ../src/Libraries/PDSurface/include
+    ];
+  };
   userlandSource = stripOsfmkImpl (sourceWith "puredarwin-userland-source" [
     # pkill uses os_assert from libc's private os/assumes.h, which includes _simple.h
     "src/Libraries/libSystem/libc/os/assumes.h"
@@ -364,6 +377,7 @@ in {
     xnuHeadersSource
     kextsOnlyFiles
     kextsOnlySource
+    agxStartSource
     userlandSource
     cctoolsSource
     coreFoundationSource

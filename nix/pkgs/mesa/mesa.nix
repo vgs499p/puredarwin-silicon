@@ -17,7 +17,7 @@
 , libSystem
 , libcxxDylib
 , libcxxabiDylib
-, llvm
+, llvm ? null
 , libxshmfence
 , zlib
 , expat
@@ -50,6 +50,8 @@
 , withMsmDrm ? false
 # Gallium Asahi on a passed-through Linux render node.
 , withAsahiDrm ? false
+# Gravity Linux's Mesa and its Vulkan driver for the M3 and M4 (PDDRMasahi), OpenGL through zink. Without llvm
+, withGravityDrm ? false
 # gallium panfrost on PDDRMpanfrost through /dev/dri (mali bifrost), its precompiled kernels
 # built with the host's mesa_clc and panfrost_compile
 , withPanfrostDrm ? false
@@ -75,7 +77,9 @@ let
   pythonEnv = python3.withPackages (ps: [ ps.mako ps.pyyaml ps.setuptools ]);
 
   # /dev/dri drivers: Darwin is a drm system, libdrm comes from PD's /dev/dri build
-  drm = withAmdgpuDrm || withMsmDrm || withNouveauDrm || withAsahiDrm || withPanfrostDrm;
+  drm = withAmdgpuDrm || withMsmDrm || withNouveauDrm || withAppleDrm || withPanfrostDrm;
+  withAppleDrm = withAsahiDrm || withGravityDrm;
+  appleDir = if withGravityDrm then "src/gravity" else "src/asahi";
   virgl = withVirgl || !drm;
 
   depIncludes = lib.optionals withAmdgpuDrm [
@@ -86,7 +90,7 @@ let
   ] ++ [
     "-I${lib.getDev zlib}/include"
     "-I${lib.getDev expat}/include"
-    "-I${llvm}/usr/include"
+  ] ++ lib.optional (llvm != null) "-I${llvm}/usr/include" ++ [
     "-I${corefoundation}/include"
   ] ++ map (p: "-I${lib.getDev p}/include") xDeps;
   depLibs = lib.optionals withAmdgpuDrm [
@@ -96,7 +100,7 @@ let
   ] ++ [
     "-L${zlib}/lib"
     "-L${expat}/lib"
-    "-L${llvm}/usr/lib"
+  ] ++ lib.optional (llvm != null) "-L${llvm}/usr/lib" ++ [
     "-L${corefoundation}/usr/lib"
     "-F${iokit}/System/Library/Frameworks"
     "-Wl,-framework,IOKit"
@@ -113,14 +117,19 @@ let
     + lib.optionalString withAmdgpuDrm ":${libelf}/usr/lib/pkgconfig";
 in
 stdenv.mkDerivation rec {
-  pname = "puredarwin-mesa${lib.optionalString (!withX11) "-nox"}${lib.optionalString withAmdgpuDrm "-amdgpu"}${lib.optionalString withIntelDrm "-intel"}${lib.optionalString withNouveauDrm "-nouveau"}${lib.optionalString withMsmDrm "-msm"}${lib.optionalString withAsahiDrm "-asahi"}${lib.optionalString withPanfrostDrm "-panfrost"}${lib.optionalString (withVirgl && drm) "-virgl"}";
-  version = "26.1.6";
+  pname = "puredarwin-mesa${lib.optionalString (!withX11) "-nox"}${lib.optionalString withAmdgpuDrm "-amdgpu"}${lib.optionalString withIntelDrm "-intel"}${lib.optionalString withNouveauDrm "-nouveau"}${lib.optionalString withMsmDrm "-msm"}${lib.optionalString withAsahiDrm "-asahi"}${lib.optionalString withGravityDrm "-gravity"}${lib.optionalString withPanfrostDrm "-panfrost"}${lib.optionalString (withVirgl && drm) "-virgl"}";
+  version = if withGravityDrm then "26.3.1-997e7ee" else "26.1.6";
 
   # archive.mesa3d.org and the rest of freedesktop have been unreachable, so
   # Debian's pool is listed first - its .orig tarball is upstream's, unpacking
   # to the same mesa-<version>/ layout. Upstream stays as a fallback for when
   # it comes back.
-  src = fetchurl {
+  src = if withGravityDrm then fetchurl {
+    # commit 997e7eec of GravityLinux/mesa, MIT like Mesa itself
+    name = "mesa-gravity-997e7ee.tar.gz";
+    url = "https://codeload.github.com/GravityLinux/mesa/tar.gz/997e7ee";
+    hash = "sha256-I3RfbFMyaFAHXodwgRosfwcsitclELM/sXfH4adtI4M=";
+  } else fetchurl {
     urls = [
       "http://deb.debian.org/debian/pool/main/m/mesa/mesa_${version}.orig.tar.xz"
       "https://archive.mesa3d.org/mesa-${version}.tar.xz"
@@ -129,12 +138,12 @@ stdenv.mkDerivation rec {
   };
 
   nativeBuildInputs = [ meson ninja pkg-config pythonEnv bison flex glslang spirv-tools waylandScanner ]
-    ++ lib.optional (withIntelDrm || withAsahiDrm || withPanfrostDrm) mesaClcTools;
+    ++ lib.optional (withIntelDrm || withAppleDrm || withPanfrostDrm) mesaClcTools;
   buildInputs = [ zlib expat ];
 
   postPatch = ''
     patchShebangs .
-  '' + lib.optionalString (withAsahiDrm || withMsmDrm) ''
+  '' + lib.optionalString (withAppleDrm || withMsmDrm) ''
     # Honeykrisp and Turnip use DRM image modifiers, from the vulkan runtime's vk_image: without it on Darwin
     # vk_common_GetImageDrmFormatModifierPropertiesEXT is missing, its weak entry point binds to NULL, and the
     # wayland WSI called NULL creating a swapchain image
@@ -146,15 +155,15 @@ stdenv.mkDerivation rec {
     substituteInPlace src/freedreno/vulkan/tu_image.cc \
       --replace-fail '#if DETECT_OS_LINUX || DETECT_OS_BSD' '#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_APPLE'
     ''}
-  '' + lib.optionalString withAsahiDrm ''
+  '' + lib.optionalString withAppleDrm ''
     # As with RADV, Honeykrisp dispatch tables use optional weak entrypoints.
-    substituteInPlace src/asahi/vulkan/meson.build \
+    substituteInPlace ${appleDir}/vulkan/meson.build \
       --replace-fail 'link_args: [ld_args_build_id],' "link_args: [ld_args_build_id, '-Wl,-undefined,dynamic_lookup'],"
     # Mesa reads LC_UUID as the build ID on Mach-O and pads it for the cache key.
-    substituteInPlace src/asahi/vulkan/hk_instance.c \
+    substituteInPlace ${appleDir}/vulkan/hk_instance.c \
       --replace-fail 'if (build_id_len < BUILD_ID_EXPECTED_HASH_LENGTH)' \
                      'if (build_id_len < (DETECT_OS_APPLE ? 16 : BUILD_ID_EXPECTED_HASH_LENGTH))'
-    substituteInPlace src/asahi/vulkan/hk_physical_device.c \
+    substituteInPlace ${appleDir}/vulkan/hk_physical_device.c \
       --replace-fail '#include "hk_private.h"' '#include "hk_private.h"
     #include <errno.h>
     #include <xf86drmPuredarwin.h>' \
@@ -182,6 +191,11 @@ stdenv.mkDerivation rec {
     #define _IOC_SIZE(command) (((command) >> 16) & 0x1fff)
     #endif
     EOF
+  '' + lib.optionalString withGravityDrm ''
+    # only included, its structures come from util/libsync.h
+    mkdir -p compat/linux
+    : > compat/linux/sync_file.h
+    patch -p1 < ${./mesa-gravity-darwin.patch}
   '' + ''
 
     patch -p1 < ${./mesa-virgl-darwin.patch}
@@ -564,11 +578,11 @@ EOF
 
   configurePhase = ''
     runHook preConfigure
-    export PATH="${llvm}/usr/bin:${nativeMesonTools}/bin:${waylandScanner}/bin:$PATH"
+    export PATH="${lib.optionalString (llvm != null) "${llvm}/usr/bin:"}${nativeMesonTools}/bin:${waylandScanner}/bin:$PATH"
 
     mkdir -p sdk
     export DARWIN_SDK_ROOT="${appleSdk}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
-    export PKG_CONFIG_PATH="${lib.getDev zlib}/lib/pkgconfig:${lib.getDev expat}/lib/pkgconfig:${xPkgConfigPath}${lib.optionalString (libva != null) ":${libva}/usr/lib/pkgconfig"}"
+    export PKG_CONFIG_PATH="${lib.getDev zlib}/lib/pkgconfig:${lib.getDev expat}/lib/pkgconfig:${xPkgConfigPath}${lib.optionalString (withAmdgpuDrm && libva != null) ":${libva}/usr/lib/pkgconfig"}"
     export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
     # meson asks for wayland-scanner as a native dependency, so it resolves
     # through the build machine's pkg-config rather than the cross one above.
@@ -585,10 +599,10 @@ ar = '${darwinCrossToolchain}/bin/${targetTriple}-ar'
 strip = '${darwinCrossToolchain}/bin/${targetTriple}-strip'
 pkg-config = '${pkg-config}/bin/pkg-config'
 install_name_tool = '${darwinCrossToolchain}/bin/${targetTriple}-install_name_tool'
-llvm-config = '${llvm}/usr/bin/llvm-config'
+${lib.optionalString (llvm != null) "llvm-config = '${llvm}/usr/bin/llvm-config'"}
 
 [built-in options]
-c_args = [${lib.optionalString withAsahiDrm "'-I$PWD/compat', '-include', '$PWD/compat/asahi-darwin.h', "}'-isysroot', '$DARWIN_SDK_ROOT', '-mmacosx-version-min=26.5', '-Qunused-arguments', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0', '-fno-stack-protector', '-I${libSystem}/usr/include', ${lib.concatMapStringsSep ", " (s: "'${s}'") depIncludes}]
+c_args = [${lib.optionalString withAppleDrm "'-I$PWD/compat', '-include', '$PWD/compat/asahi-darwin.h', "}'-isysroot', '$DARWIN_SDK_ROOT', '-mmacosx-version-min=26.5', '-Qunused-arguments', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0', '-fno-stack-protector', '-I${libSystem}/usr/include', ${lib.concatMapStringsSep ", " (s: "'${s}'") depIncludes}]
 objc_args = ['-isysroot', '$DARWIN_SDK_ROOT', '-mmacosx-version-min=26.5', '-Qunused-arguments', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0', '-fno-stack-protector', '-I${libSystem}/usr/include', ${lib.concatMapStringsSep ", " (s: "'${s}'") depIncludes}]
 cpp_args = ['-isysroot', '$DARWIN_SDK_ROOT', '-mmacosx-version-min=26.5', '-Qunused-arguments', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0', '-fno-stack-protector', '-nostdinc++', '-I${libcxxDylib}/usr/include/c++/v1', '-I${libSystem}/usr/include', ${lib.concatMapStringsSep ", " (s: "'${s}'") depIncludes}]
 c_link_args = ['-isysroot', '$DARWIN_SDK_ROOT', '-mmacosx-version-min=26.5', '-fuse-ld=${nativeLd}/bin/ld', '-nostdlib', '-L${libSystem}/usr/lib', ${lib.concatMapStringsSep ", " (s: "'${s}'") depLibs}, '-Wl,-dylib_file,/usr/lib/system/libdyld.dylib:${libSystem}/usr/lib/system/libdyld.dylib', '-Wl,-platform_version,macos,26.5,26.5', '-Wl,-fixup_chains', '-lSystem']
@@ -619,12 +633,12 @@ EOF
       --libdir=lib \
       --buildtype=release \
       -Ddefault_library=shared \
-      -Dgallium-drivers=${if withAsahiDrm then "llvmpipe,softpipe,asahi,zink" else if withPanfrostDrm then "llvmpipe,softpipe,panfrost" else if withMsmDrm then "llvmpipe,softpipe,freedreno" else if withNouveauDrm && !withAmdgpuDrm then "llvmpipe,softpipe,nouveau" else if withAmdgpuDrm then "llvmpipe,softpipe,radeonsi,r600,zink${lib.optionalString withIntelDrm ",crocus,iris"}${lib.optionalString withNouveauDrm ",nouveau"}${lib.optionalString withVirgl ",virgl"}" else "llvmpipe,softpipe,virgl,zink"} \
-      -Dvulkan-drivers=${if withAmdgpuDrm then "swrast,amd${lib.optionalString withIntelDrm ",intel"}" else if withAsahiDrm then "swrast,asahi" else if withMsmDrm then "swrast,freedreno" else "swrast"} \
+      -Dgallium-drivers=${if withGravityDrm then "softpipe,zink" else if withAsahiDrm then "llvmpipe,softpipe,asahi,zink" else if withPanfrostDrm then "llvmpipe,softpipe,panfrost" else if withMsmDrm then "llvmpipe,softpipe,freedreno" else if withNouveauDrm && !withAmdgpuDrm then "llvmpipe,softpipe,nouveau" else if withAmdgpuDrm then "llvmpipe,softpipe,radeonsi,r600,zink${lib.optionalString withIntelDrm ",crocus,iris"}${lib.optionalString withNouveauDrm ",nouveau"}${lib.optionalString withVirgl ",virgl"}" else "llvmpipe,softpipe,virgl,zink"} \
+      -Dvulkan-drivers=${if withAmdgpuDrm then "swrast,amd${lib.optionalString withIntelDrm ",intel"}" else if withGravityDrm then "gravity" else if withAsahiDrm then "swrast,asahi" else if withMsmDrm then "swrast,freedreno" else "swrast"} \
       ${lib.optionalString withMsmDrm "-Dfreedreno-kmds=msm"} \
       ${lib.optionalString withAmdgpuDrm "-Damd-use-llvm=false"} \
-      ${lib.optionalString (withIntelDrm || withAsahiDrm || withPanfrostDrm) "-Dmesa-clc=system"} \
-      ${lib.optionalString (withAsahiDrm || withPanfrostDrm) "-Dprecomp-compiler=system --wrap-mode=nodownload"} \
+      ${lib.optionalString (withIntelDrm || withAppleDrm || withPanfrostDrm) "-Dmesa-clc=system"} \
+      ${lib.optionalString (withAppleDrm || withPanfrostDrm) "-Dprecomp-compiler=system --wrap-mode=nodownload"} \
       -Dplatforms=${if withX11 then "x11,wayland" else "wayland"} \
       -Dopengl=true \
       -Dgles1=disabled \
@@ -633,8 +647,8 @@ EOF
       -Dglx-direct=true \
       -Degl=enabled \
       -Dgbm=disabled \
-      -Dllvm=enabled \
-      -Dshared-llvm=enabled \
+      -Dllvm=${if llvm != null then "enabled" else "disabled"} \
+      -Dshared-llvm=${if llvm != null then "enabled" else "disabled"} \
       ${lib.optionalString withAmdgpuDrm "-Dvideo-codecs=all"} \
       -Dgallium-va=${if (withAmdgpuDrm && libva != null) then "enabled" else "disabled"} \
       ${lib.optionalString (withAmdgpuDrm && libva != null) "-Dva-libs-path=lib/dri"} \

@@ -125,6 +125,8 @@ elseif(PUREDARWIN_ARM64)
         add_subdirectory(PDDRMmsm)
         # the h616/h618 mali-g31 over the panfrost uapi
         add_subdirectory(PDDRMpanfrost)
+        # the M4's GPU over the asahi uapi, on PDAppleAGX
+        add_subdirectory(PDDRMasahi)
         # gm20b on tegra210, from the drm-kmod tree that carries linux's nouveau
         if(EXISTS "${PD_DRMKMOD_DIR}/drivers/gpu/drm/nouveau")
             add_subdirectory(PDDRMnouveau)
@@ -180,6 +182,11 @@ if(PUREDARWIN_ARM64)
     add_subdirectory(PDAppleUSB)
     add_subdirectory(PDAppleNVMe)
     add_subdirectory(PDAppleAGX)
+    # GPL-2.0-only and apart from the rest, see its README
+    if(PUREDARWIN_AGX_START)
+        add_subdirectory(${PUREDARWIN_SOURCE_DIR}/addons-gpl/PDAppleAGXStart PDAppleAGXStart)
+    endif()
+    add_subdirectory(PDApplePCIe)
 endif()
 
 add_custom_target(kexts)
@@ -219,6 +226,7 @@ if(PUREDARWIN_ARM64)
     add_dependencies(kexts PDAppleUSB.kext)
     add_dependencies(kexts PDAppleNVMe.kext)
     add_dependencies(kexts PDAppleAGX.kext)
+    add_dependencies(kexts PDApplePCIe.kext)
     add_dependencies(kexts PDGadgetFamily.kext)
     add_dependencies(kexts PDQcomUSB.kext)
     add_dependencies(kexts PDTegraUSB.kext)

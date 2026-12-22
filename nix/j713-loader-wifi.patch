@@ -1,0 +1,47 @@
+--- a/include/common.h
++++ b/include/common.h
+@@ -46,7 +46,12 @@
+ // a board's own devices come over from its fdt, so arm64 puts the tree after the memory map
+ // 1 MB: tegra210's l4t tree (800 nodes) flattens to about 540 KB
+ #define XNU_DEVTREE_PHYS        (XNU_BOOTINFO_BASE + 0x20000) // 256 pages
++#if defined(XNU_LOADER_J713)
++// 4 MB: the tree also carries the Wi-Fi chip's 2 MB firmware
++#define XNU_DEVTREE_PAGES       1024
++#else
+ #define XNU_DEVTREE_PAGES       256
++#endif
+ #else
+ #define XNU_DEVTREE_PHYS        (XNU_BOOTINFO_BASE + 0x06000) // 8 pages
+ #if defined(__riscv)
+@@ -62,7 +67,7 @@
+ #define XNU_TRUSTCACHE_PHYS     (XNU_BOOTINFO_BASE + 0x05000) // 1 page
+ #define XNU_MEMMAP_PHYS         (XNU_BOOTINFO_BASE + 0x10000) // up to 16 pg
+ #if defined(__aarch64__)
+-#define XNU_BOOTINFO_END        (XNU_BOOTINFO_BASE + 0x120000) // 1.1MB block
++#define XNU_BOOTINFO_END        (XNU_DEVTREE_PHYS + XNU_DEVTREE_PAGES * 0x1000ULL)
+ #else
+ #define XNU_BOOTINFO_END        (XNU_BOOTINFO_BASE + 0x20000) // 128KB block
+ #endif
+--- a/src/devtree.c
++++ b/src/devtree.c
+@@ -1574,6 +1574,20 @@
+       log_info(L"DT: no usable tpmtfw.bin (%r, %lu bytes), the trackpad stays off\r\n", tpfw_status, (UINT64)tpfw.size);
+     }
+     file_free(ctx, &tpfw);
++  }
++
++  // nor does the Wi-Fi chip. wififw.py packs the Mac's own copy, PDApplePCIe loads it
++  if (g_board.is_j713) {
++    FileBuffer wifi = {0};
++    EFI_STATUS wifi_status = file_read_all_from_any_volume(ctx, L"\\EFI\\BOOT\\wififw.bin", &wifi, NULL);
++
++    if (!EFI_ERROR(wifi_status) && wifi.size > 32 && wifi.size <= 4 * 1024 * 1024) {
++      dt_prop(ctx, chosen, "pd-wifi-firmware", wifi.data, (UINT32)wifi.size);
++      log_info(L"DT: Wi-Fi firmware, %lu bytes\r\n", (UINT64)wifi.size);
++    } else {
++      log_info(L"DT: no usable wififw.bin (%r, %lu bytes)\r\n", wifi_status, (UINT64)wifi.size);
++    }
++    file_free(ctx, &wifi);
+   }
+ #endif
+ 

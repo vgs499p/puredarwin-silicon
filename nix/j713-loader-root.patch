@@ -1,0 +1,17 @@
+--- a/src/devtree.c
++++ b/src/devtree.c
+@@ -1288,7 +1288,13 @@
+ 
+     // strict UUID matching only for an explicit root UUID, IOMedia's UUID is the GPT partition's
+     // for a discovered HFS UUID, IOKitBSDInit and AppleFileSystemDriver publish boot-uuid(-media)
+-    if (got_uuid) {
++    // rd=uuid: boot-uuid is the file system's, a root-matching here would keep the kernel from looking for it
++    CHAR8 rd[8];
++    BOOLEAN kernel_finds_root = boot_arg_get_value(boot_args, "rd", rd, sizeof(rd)) &&
++                                rd[0] == 'u' && rd[1] == 'u' && rd[2] == 'i' && rd[3] == 'd' && rd[4] == '\0';
++    if (kernel_finds_root) {
++      log_info(L"DT: rd=uuid, the kernel finds the root by its file system UUID\r\n");
++    } else if (got_uuid) {
+       CHAR8 rm[256];
+       CHAR8 *p = rm;
+       // <dict><key>IOProviderClass</key><string>IOMedia</string>
