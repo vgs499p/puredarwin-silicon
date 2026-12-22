@@ -7,6 +7,17 @@
     sudo pdm4.py logs DEST
     sudo pdm4.py update [--payload DIR] [--kernel F] [--loader F] [--ramdisk F] [--boot-args "..."]
     sudo pdm4.py root --ramdisk F [--replace]
+    sudo pdm4.py restore --loader F --kernel F --ramdisk F --stage2 boot.bin --boot-args "..."
+
+A release folder holds one checked set of all those files; the Mac app (tools/j713/installer) uses it:
+
+    pdm4.py release --loader F --kernel F --ramdisk F --root-image F --stage1 F --stage2 F \\
+        --boot-args "-v @ROOT@ cpus=10" --version V OUT
+    pdm4.py status [--json]
+    pdm4.py package --release DIR OUT
+    sudo pdm4.py finish --release DIR [--replace]       (root partition, then the boot files for it)
+    sudo pdm4.py update --release DIR
+    sudo pdm4.py restore --release DIR
 
 The install goes through Gravity Installer in its UEFI mode, like a 6 GB Gravity Linux
 install: a 2.5 GB startup stub, one 1 GiB EFI System Partition holding m1n1's second stage,
@@ -14,13 +25,16 @@ xnu-loader, the kernel collection and the RAM disk, and the rest of the chosen s
 for a PureDarwin root partition once XNU has a storage driver. Gravity's Linux mode would add
 partitions, but it insists on 30 GB.
 
-Python standard library only, plus e2fsprogs for `root`. Two commands write to a disk: `update`
-only replaces files on the one EFI partition that carries the PureDarwin marker, and `root` only
-adds a partition in the free space right after it and fills that one.
+Python standard library only, plus e2fsprogs for `root`. Three commands write to a disk (`finish` is
+`root` and then `update`): `update` only replaces files on the one EFI partition that carries the
+PureDarwin marker, `restore` puts all of them back on that partition if they were lost, and `root`
+only adds a partition in the free space right after it and fills that one.
 """
 import argparse
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -31,11 +45,13 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import tpfw  # noqa: E402
+import wififw  # noqa: E402
 
 MODEL = "Mac16,12"
 BOARD = "j713"
@@ -77,6 +93,94 @@ def die(message):
     sys.exit("pdm4: " + message)
 
 
+def progress(fraction, what):
+    """A line for the Mac app, which sets PDM4_PROGRESS; nothing in a terminal."""
+    if os.environ.get("PDM4_PROGRESS"):
+        print(f"@progress {fraction:.3f} {what}", flush=True)
+
+
+# ---------------------------------------------------------------- release folders
+
+RELEASE = "release.json"
+RELEASE_FILES = ("BOOTAA64.EFI", "kernel", "ramdisk.img", "root.img", "boot.bin", "m1n1.bin", "boot-args.txt")
+ROOT_TOKEN = "@ROOT@"          # in a release's boot-args.txt, where the root device goes
+GPL_ADDON = b"PDAppleAGXStart"
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(4 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_release_args(line):
+    if line.split().count(ROOT_TOKEN) != 1 or re.search(r"(^|\s)(rd|boot-uuid)=", line):
+        die(f"a release's boot-args name the root device with one {ROOT_TOKEN}, not with rd= or boot-uuid=")
+
+
+def cmd_release(args):
+    """Gather one set of files. No Apple firmware: that always comes from the Mac being installed."""
+    check_release_args(args.boot_args)
+    for path, stage in ((args.stage1, "stage 1"), (args.stage2, "stage 2")):
+        if not GOOD_STAGES.get(file_sha256(path), "").endswith(stage):
+            die(f"{path} is not the known-good {stage}")
+    if args.out.exists():
+        die(f"{args.out} exists; use a new directory")
+    args.out.mkdir(parents=True)
+    sources = dict(zip(RELEASE_FILES, (args.loader, args.kernel, args.ramdisk, args.root_image, args.stage2, args.stage1)))
+    for name, source in sources.items():
+        subprocess.run(["/bin/cp", "-c", str(source.resolve()), str(args.out / name)], check=True)    # a clone if it can be
+        os.chmod(args.out / name, 0o644)
+    (args.out / "boot-args.txt").write_text(args.boot_args.strip() + "\n")
+    addon = GPL_ADDON in args.kernel.read_bytes()
+    (args.out / RELEASE).write_text(json.dumps({
+        "format": 1, "board": BOARD, "model": MODEL, "version": args.version, "gpl_addon": addon,
+        "files": {n: {"sha256": file_sha256(args.out / n), "size": (args.out / n).stat().st_size} for n in RELEASE_FILES},
+    }, indent=1) + "\n")
+    print(f"release {args.version}: {args.out}")
+    if addon:
+        print("the kernel holds the GPL add-on: for your own Mac only, do not publish it (LICENSING.md)")
+
+
+def load_release(folder):
+    """The folder's description, once every file is there and is what it says."""
+    try:
+        info = json.loads((folder / RELEASE).read_text())
+        files = {n: (info["files"][n]["sha256"], info["files"][n]["size"]) for n in RELEASE_FILES}
+        version, board = str(info["version"]), info["board"]
+    except (OSError, ValueError, KeyError, TypeError):
+        die(f"{folder} is not a PureDarwin release folder")
+    if info.get("format") != 1 or board != BOARD:
+        die(f"release {version} is not for this Mac or this installer")
+    for i, (name, (digest, size)) in enumerate(files.items()):
+        progress(i / len(files), "Checking the release")
+        path = folder / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != size or file_sha256(path) != digest:
+            die(f"{name} in {folder} is damaged or missing; get the release again")
+    for name, stage in (("m1n1.bin", "stage 1"), ("boot.bin", "stage 2")):
+        if not GOOD_STAGES.get(files[name][0], "").endswith(stage):
+            die(f"{name} in the release is not the known-good {stage}")
+    check_release_args((folder / "boot-args.txt").read_text())
+    return info
+
+
+def use_release(args, root):
+    """Fill in a command's file options from --release, for a root given as boot-args."""
+    folder = args.release
+    if not folder:
+        return
+    if any(getattr(args, n, None) is not None for n in ("payload", "loader", "kernel", "ramdisk", "stage1", "stage2", "boot_args")):
+        die("--release already names every file")
+    info = load_release(folder)
+    args.loader, args.kernel, args.ramdisk = folder / "BOOTAA64.EFI", folder / "kernel", folder / "ramdisk.img"
+    args.stage1, args.stage2 = folder / "m1n1.bin", folder / "boot.bin"
+    args.boot_args = (folder / "boot-args.txt").read_text().replace(ROOT_TOKEN, root)
+    args.label = args.label or info["version"]
+    args.trackpad = args.wifi = True
+
+
 # ---------------------------------------------------------------- package
 
 def collect_payload(args):
@@ -93,6 +197,8 @@ def collect_payload(args):
             files[esp_path] = value.read_bytes()
     if getattr(args, "trackpad", False):
         files["EFI/BOOT/tpmtfw.bin"] = tpfw.convert(tpfw.find_source().read_bytes())
+    if getattr(args, "wifi", False):
+        files["EFI/BOOT/wififw.bin"] = wififw.convert()
     if args.boot_args is not None:
         files["EFI/BOOT/boot-args.txt"] = (args.boot_args.strip() + "\n").encode()
     if "EFI/BOOT/boot-args.txt" in files:
@@ -117,6 +223,10 @@ def manifest(digests, label):
 
 
 def cmd_package(args):
+    use_release(args, "rd=md0")
+    args.trackpad = args.wifi = False      # `finish` and `update` add this Mac's firmware
+    if not args.stage1 or not args.stage2:
+        die("give --release, or --stage1 and --stage2 with the payload")
     files = collect_payload(args)
     missing = [p for p in PAYLOAD if p not in files]
     if missing:
@@ -259,9 +369,14 @@ class Fat32:
             cluster = struct.unpack_from("<I", fat, cluster * 4)[0] & 0x0FFFFFFF
 
     def read_chain(self, first, size=None):
-        data = bytearray()
-        for c in self.chain(first):
-            data += self.dev.read(self.data_off + (c - 2) * self.csize, self.csize)
+        data, most, runs = bytearray(), max(1, (4 << 20) // self.csize), []
+        for c in self.chain(first):          # neighbouring clusters are read together
+            if runs and c == sum(runs[-1]) and runs[-1][1] < most:
+                runs[-1][1] += 1
+            else:
+                runs.append([c, 1])
+        for start, count in runs:
+            data += self.dev.read(self.data_off + (start - 2) * self.csize, count * self.csize)
             if size is not None and len(data) >= size:
                 break
         return bytes(data if size is None else data[:size])
@@ -400,14 +515,157 @@ def cmd_logs(args):
         print("\n".join(text.strip().splitlines()[-args.lines:]))
 
 
+# ---------------------------------------------------------------- writing to the ESP
+
+def unmount(dev):
+    """Unmount, however long something else (Spotlight, a virus scanner) keeps the volume busy."""
+    os.sync()
+    for force in [[]] * 15 + [["force"]] * 3:
+        if subprocess.run(["/usr/sbin/diskutil", "unmount", *force, dev], capture_output=True).returncode == 0:
+            return
+        time.sleep(1)
+    die(f"the files are written, but {dev} could not be unmounted; run: diskutil unmount force {dev}")
+
+
+@contextlib.contextmanager
+def mounted(dev):
+    """The volume mounted in a folder of its own. That folder is only ever removed with rmdir, which refuses
+    a folder that is not empty or still a mount: a recursive cleanup here once emptied the whole ESP."""
+    mnt = tempfile.mkdtemp(prefix="pdm4-")
+    try:
+        subprocess.run(["/usr/sbin/diskutil", "mount", "-mountPoint", mnt, dev], check=True, stdout=subprocess.DEVNULL)
+        try:
+            yield pathlib.Path(mnt)
+        finally:
+            unmount(dev)
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(mnt)
+
+
+def write_files(root, files, old):
+    """Each file is written beside the old one, read back, and swapped in."""
+    for esp_path, data in files.items():
+        target = root / esp_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".new")
+        tmp.write_bytes(data)
+        os.sync()
+        if sha256(tmp.read_bytes()) != sha256(data):
+            die(f"verification of {esp_path} failed; old file left in place")
+        os.replace(tmp, target)
+        print(f"{esp_path:24} {old.get(esp_path, '?')[:16]} -> {sha256(data)[:16]}")
+
+
+def check_written(dev, files):
+    """Read the files back from the disk itself, past macOS's file system."""
+    raw = RawDevice("/dev/r" + dev)
+    try:
+        fs = Fat32(raw)
+        for esp_path, data in files.items():
+            if fs.read(esp_path) != data:
+                die(f"{esp_path} does not read back from {dev}; do not boot PureDarwin")
+    finally:
+        raw.close()
+    print(f"all {len(files)} files read back from {dev} correctly")
+
+
+# ---------------------------------------------------------------- restore
+
+def is_our_esp(dev, neighbour):
+    """An ESP without its marker is still PureDarwin's if it has Gravity's volume ID and our root behind it."""
+    raw = RawDevice("/dev/r" + dev)
+    try:
+        boot = raw.read(0, 512)
+    finally:
+        raw.close()
+    if boot[510:512] != b"\x55\xaa" or struct.unpack_from("<I", boot, 67)[0] != int(ESP_VOLUME_ID, 16):
+        return False
+    identity = ext4_identity(neighbour)
+    return identity is not None and identity[0] == ROOT_LABEL
+
+
+def root_boot_args(esp):
+    """The boot-args for the root behind this ESP, or for the RAM disk if there is none."""
+    parts = disk_parts(re.fullmatch(r"(disk\d+)s\d+", esp).group(1))
+    after = parts[[p["dev"] for p in parts].index(esp) + 1:][:1]
+    identity = ext4_identity(after[0]["dev"]) if after and is_linux(after[0]) else None
+    return f"rd=uuid boot-uuid={identity[1]}" if identity and identity[0] == ROOT_LABEL else "rd=md0"
+
+
+def esp_candidates():
+    """(EFI partition, the Linux partition right behind it) on the internal disks."""
+    pairs = []
+    for disk in diskutil("list", "internal").get("AllDisksAndPartitions", []):
+        if any(p.get("Content") == "EFI" for p in disk.get("Partitions", [])):
+            parts = disk_parts(disk["DeviceIdentifier"])
+            pairs += [(a["dev"], b["dev"]) for a, b in zip(parts, parts[1:]) if a["type"] == "EFI" and is_linux(b)]
+    return pairs
+
+
+def cmd_restore(args):
+    if os.geteuid() != 0:
+        die("restore needs root: run with sudo")
+    if not args.release and not args.stage2:
+        die("give --release, or --stage2 with every other file")
+    ours = [dev for dev, behind in esp_candidates() if is_our_esp(dev, behind)]
+    if args.release and len(ours) == 1:
+        use_release(args, root_boot_args(ours[0]))
+    elif args.release:
+        die("no ESP that is certainly PureDarwin's; nothing changed")
+    args.trackpad = args.wifi = True
+    files = collect_payload(args)
+    missing = [p for p in PAYLOAD if p not in files]
+    if missing:
+        die("restore writes every boot file; missing: " + ", ".join(missing))
+    stage2 = args.stage2.read_bytes()
+    if "stage 2" not in GOOD_STAGES.get(sha256(stage2), ""):
+        die("--stage2 is not the known-good m1n1/boot.bin")
+    if find_esp():
+        die("PureDarwin's boot files are still there; use `update`")
+    found = [dev for dev, behind in esp_candidates() if is_our_esp(dev, behind)]
+    if len(found) != 1:
+        die("no ESP that is certainly PureDarwin's; nothing changed")
+    dev = found[0]
+    where = diskutil("info", dev).get("MountPoint")
+    if where:
+        if not pathlib.Path(where).name.startswith("pdm4-"):
+            die(f"{dev} is mounted at {where}; unmount it first")
+        unmount(dev)     # left behind by an update that could not unmount it
+        with contextlib.suppress(OSError):
+            os.rmdir(where)
+    subprocess.run(["/sbin/fsck_msdos", "-y", "/dev/r" + dev], check=True, stdout=subprocess.DEVNULL)
+    files["m1n1/boot.bin"] = stage2
+    digests = {p: sha256(d) for p, d in files.items()}
+    files.update({name: bytes(size) for name, size in LOGS.items()})
+    files[MANIFEST] = manifest(digests, args.label)
+    files["FORMAT.TXT"] = MARKER     # last: with it the ESP counts as whole
+    with mounted(dev) as root:
+        there = root / "EFI/BOOT/BOOTAA64.EFI"
+        if there.is_file() and sha256(there.read_bytes()) != digests["EFI/BOOT/BOOTAA64.EFI"]:
+            die(f"{dev} holds another boot loader; nothing changed")
+        free = shutil.disk_usage(root).free
+        if sum(len(d) for d in files.values()) + (8 << 20) > free:     # 8 MiB for part-filled clusters
+            die(f"only {free >> 20} MiB free on {dev}; nothing changed")
+        print(f"restoring {dev}")
+        write_files(root, files, {})
+    check_written(dev, files)
+    print("restart, hold the power button, and choose PureDarwin")
+
+
 # ---------------------------------------------------------------- update
 
 def cmd_update(args):
     if os.geteuid() != 0:
         die("update needs root: run with sudo")
+    if args.release:
+        esp = find_esp()
+        if not esp:
+            die("no PureDarwin ESP found; install first, or `restore` if its files were lost")
+        use_release(args, root_boot_args(esp))
     files = collect_payload(args)
     if not files:
-        die("nothing to update: give --payload, --kernel, --loader, --ramdisk, --trackpad or --boot-args")
+        die("nothing to update: give --release, --payload, --kernel, --loader, --ramdisk, --trackpad, --wifi or --boot-args")
     dev = find_esp()
     if not dev:
         die("no PureDarwin ESP found; install first")
@@ -417,48 +675,45 @@ def cmd_update(args):
         if not args.repair:
             die(f"{dev} needs repair before it can be written; rerun with --repair to run fsck_msdos -y")
         subprocess.run(["/sbin/fsck_msdos", "-y", "/dev/r" + dev], check=True)
+    if args.release:      # the RAM disk is half the ESP: writing one that is there already would not fit
+        raw = RawDevice("/dev/r" + dev)
+        try:
+            fs = Fat32(raw)
+            files = {p: d for p, d in files.items() if fs.read(p) != d}
+        finally:
+            raw.close()
+        if not files:
+            print("every boot file is up to date")
+            return
     info = diskutil("info", dev)
     if info.get("MountPoint"):
         die(f"{dev} is mounted at {info['MountPoint']}; unmount it first")
     backup = pathlib.Path(args.backup or pathlib.Path(os.path.expanduser("~" + os.environ.get("SUDO_USER", "")))
                           / "PureDarwin-M4-backups" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-    with tempfile.TemporaryDirectory(prefix="pdm4-") as mnt:
-        subprocess.run(["/usr/sbin/diskutil", "mount", "-mountPoint", mnt, dev], check=True, stdout=subprocess.DEVNULL)
-        try:
-            root = pathlib.Path(mnt)
-            if (root / "FORMAT.TXT").read_bytes() != MARKER:
-                die("the mounted volume lost its PureDarwin marker; nothing changed")
-            # each file is written beside the old one, then swapped in: the largest needs room next
-            # to everything still there, and all of them must fit once the old ones are gone
-            free = shutil.disk_usage(mnt).free
-            olds = sum((root / p).stat().st_size for p in files if (root / p).is_file())
-            news = sum(len(d) for d in files.values())
-            biggest = max(len(d) for d in files.values())
-            print(f"ESP free {free >> 20} MiB; writing {news >> 20} MiB over {olds >> 20} MiB")
-            if biggest + (1 << 20) > free or news + (1 << 20) > free + olds:
-                die(f"not enough room on the ESP: {free >> 20} MiB free, need {max(biggest, news - olds) >> 20} MiB; "
-                    "nothing changed")
-            backup.mkdir(parents=True)
-            for esp_path in list(files) + [MANIFEST]:
-                if (root / esp_path).is_file():
-                    shutil.copy2(root / esp_path, backup / esp_path.replace("/", "_"))
-            old = {}
-            if (root / MANIFEST).is_file():
-                old = json.loads((root / MANIFEST).read_text()).get("files", {})
-            for esp_path, data in files.items():
-                target = root / esp_path
-                tmp = target.with_name(target.name + ".new")
-                tmp.write_bytes(data)
-                os.sync()
-                if sha256(tmp.read_bytes()) != sha256(data):
-                    die(f"verification of {esp_path} failed; old file left in place")
-                os.replace(tmp, target)
-                print(f"{esp_path:24} {old.get(esp_path, '?')[:16]} -> {sha256(data)[:16]}")
-            old.update({p: sha256(d) for p, d in files.items()})
-            (root / MANIFEST).write_bytes(manifest(old, args.label))
-            os.sync()
-        finally:
-            subprocess.run(["/usr/sbin/diskutil", "unmount", dev], check=False, stdout=subprocess.DEVNULL)
+    with mounted(dev) as root:
+        if (root / "FORMAT.TXT").read_bytes() != MARKER:
+            die("the mounted volume lost its PureDarwin marker; nothing changed")
+        # each file is written beside the old one, then swapped in: the largest needs room next
+        # to everything still there, and all of them must fit once the old ones are gone
+        free = shutil.disk_usage(root).free
+        olds = sum((root / p).stat().st_size for p in files if (root / p).is_file())
+        news = sum(len(d) for d in files.values())
+        biggest = max(len(d) for d in files.values())
+        print(f"ESP free {free >> 20} MiB; writing {news >> 20} MiB over {olds >> 20} MiB")
+        if biggest + (1 << 20) > free or news + (1 << 20) > free + olds:
+            die(f"not enough room on the ESP: {free >> 20} MiB free, need {max(biggest, news - olds) >> 20} MiB; "
+                "nothing changed")
+        backup.mkdir(parents=True)
+        for esp_path in list(files) + [MANIFEST]:
+            if (root / esp_path).is_file():
+                shutil.copy2(root / esp_path, backup / esp_path.replace("/", "_"))
+        old = {}
+        if (root / MANIFEST).is_file():
+            old = json.loads((root / MANIFEST).read_text()).get("files", {})
+        write_files(root, files, old)
+        old.update({p: sha256(d) for p, d in files.items()})
+        (root / MANIFEST).write_bytes(manifest(old, args.label))
+    check_written(dev, files)
     if os.environ.get("SUDO_UID"):
         for p in [backup, *backup.rglob("*")]:
             os.chown(p, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", os.environ["SUDO_UID"])))
@@ -567,6 +822,7 @@ def copy_verified(image, dev, size):
                 die(f"writing {dev} stopped early; run the command again with --replace")
             wrote.update(data)
             left -= len(data)
+            progress(0.5 * (size - left) / size, "Writing PureDarwin")
         os.fsync(dst.fileno())
         dst.seek(0)
         left = size
@@ -576,6 +832,7 @@ def copy_verified(image, dev, size):
                 break
             read.update(data)
             left -= len(data)
+            progress(1 - 0.5 * left / size, "Checking what was written")
     if wrote.digest() != read.digest():
         die(f"{dev} does not read back what was written; do not boot from it")
 
@@ -617,6 +874,10 @@ def cmd_root(args):
         die("nothing changed")
 
     find_e2fsprogs()
+    home = os.path.expanduser("~" + os.environ.get("SUDO_USER", ""))
+    needed = (root["size"] if root else free) + (1 << 30)
+    if shutil.disk_usage(home).free < needed:
+        die(f"macOS needs {needed / 1e9:.1f} GB free to prepare the root; nothing changed")
     if not root:
         subprocess.run(["/usr/sbin/diskutil", "addPartition", esp, f"%{LINUX_TYPE}%", "%noformat%", "0"], check=True)
         after = disk_parts(disk)
@@ -626,10 +887,10 @@ def cmd_root(args):
         root = plan_root(after, esp, 0)[0]
         print(f"added {root['dev']}, {root['size'] / 1e9:.1f} GB")
     size = root["size"] & ~0xfffff
-    owner = os.environ.get("SUDO_USER", "")
-    with tempfile.TemporaryDirectory(prefix="pdm4-root-", dir=os.path.expanduser("~" + owner)) as tmp:
+    with tempfile.TemporaryDirectory(prefix="pdm4-root-", dir=home) as tmp:
         image = pathlib.Path(tmp) / "root.img"
         print("preparing the file system")
+        progress(0, "Preparing the file system")
         make_root_image(args.ramdisk, image, size)
         print(f"writing {size / 1e9:.1f} GB to {root['dev']} and reading it back")
         copy_verified(image, root["dev"], size)
@@ -638,9 +899,65 @@ def cmd_root(args):
     print(f"boot-args for it: rd=uuid boot-uuid={ident} pdssd=2")
 
 
+# ---------------------------------------------------------------- finish
+
+def cmd_finish(args):
+    """After Gravity Installer: the root partition, then boot files that use it."""
+    if os.geteuid() != 0:
+        die("finish needs root: run with sudo")
+    release = args.release
+    load_release(release)
+    tpfw.convert(tpfw.find_source().read_bytes())    # anything missing on this Mac stops here, before a disk changes
+    wififw.convert()
+    args.ramdisk, args.test_esp = release / "root.img", None
+    cmd_root(args)
+    progress(0, "Updating the boot files")
+    cmd_update(argparse.Namespace(release=release, payload=None, loader=None, kernel=None, ramdisk=None, boot_args=None,
+                                  label="", trackpad=True, wifi=True, repair=True, backup=None))
+
+
+# ---------------------------------------------------------------- status
+
+def cmd_status(args):
+    """What can be known without root, for the Mac app. The commands that write check for themselves."""
+    def output(*cmd):
+        return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+
+    esp = root = None
+    for disk in diskutil("list", "internal").get("AllDisksAndPartitions", []):
+        parts = disk_parts(disk["DeviceIdentifier"])
+        for part, after in zip(parts, parts[1:] + [None]):
+            if part["type"] == "EFI" and not root:
+                esp, room = part, (after["start"] if after else disk["Size"]) - part["start"] - part["size"]
+                root = after if after and is_linux(after) else None
+    battery = output("/usr/bin/pmset", "-g", "batt")
+    percent = re.search(r"(\d+)%", battery)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            tools = bool(find_e2fsprogs())
+    except SystemExit:
+        tools = False
+    model = output("/usr/sbin/sysctl", "-n", "hw.model")
+    state = {
+        "model": model, "supported": model == MODEL, "macos": output("/usr/bin/sw_vers", "-productVersion"),
+        "gravity": GRAVITY.is_file(), "e2fsprogs": tools,
+        "power": "AC Power" in battery, "battery": int(percent.group(1)) if percent else 100,
+        "state": "installed" if root else "startup" if esp else "none",
+        "esp": esp["dev"] if esp else "", "root": root["dev"] if root else "",
+        "root_bytes": root["size"] if root else 0, "room_bytes": room if esp and not root else 0,
+        "mac_free_bytes": shutil.disk_usage(os.path.expanduser("~")).free,
+    }
+    if args.json:
+        print(json.dumps(state))
+    else:
+        for key, value in state.items():
+            print(f"{key:15} {value}")
+
+
 # ---------------------------------------------------------------- main
 
 def payload_options(p):
+    p.add_argument("--release", type=pathlib.Path, help="release folder, in place of the single files")
     p.add_argument("--payload", type=pathlib.Path, help="directory with BOOTAA64.EFI, kernel, ramdisk.img, boot-args.txt")
     p.add_argument("--loader", type=pathlib.Path, help="xnu-loader BOOTAA64.EFI")
     p.add_argument("--kernel", type=pathlib.Path, help="T8132 kernel collection")
@@ -654,8 +971,8 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("package", help="build the Gravity Installer catalog and package")
     payload_options(p)
-    p.add_argument("--stage2", type=pathlib.Path, required=True, help="m1n1 second stage (m1n1 + U-Boot + DTB), m1n1/boot.bin")
-    p.add_argument("--stage1", type=pathlib.Path, required=True, help="m1n1 first stage for the startup stub, m1n1.bin")
+    p.add_argument("--stage2", type=pathlib.Path, help="m1n1 second stage (m1n1 + U-Boot + DTB), m1n1/boot.bin")
+    p.add_argument("--stage1", type=pathlib.Path, help="m1n1 first stage for the startup stub, m1n1.bin")
     p.add_argument("--icon", type=pathlib.Path, help="volume icon (.icns) for Startup Options")
     p.add_argument("out", type=pathlib.Path)
     p.set_defaults(func=cmd_package)
@@ -672,15 +989,35 @@ def main():
     p = sub.add_parser("update", help="replace boot files on the installed ESP (sudo)")
     payload_options(p)
     p.add_argument("--trackpad", action="store_true", help="add this Mac's own trackpad firmware")
+    p.add_argument("--wifi", action="store_true", help="add this Mac's own Wi-Fi firmware")
     p.add_argument("--repair", action="store_true", help="run fsck_msdos -y if the ESP is dirty")
     p.add_argument("--backup", type=pathlib.Path, help="where to keep the replaced files")
     p.set_defaults(func=cmd_update)
+    p = sub.add_parser("restore", help="put every boot file back on an ESP that lost them (sudo)")
+    payload_options(p)
+    p.add_argument("--stage2", type=pathlib.Path, help="m1n1/boot.bin")
+    p.set_defaults(func=cmd_restore)
     p = sub.add_parser("root", help="give PureDarwin its own root partition after the ESP (sudo)")
     p.add_argument("--ramdisk", type=pathlib.Path, required=True, help="root RAM disk image to install from")
     p.add_argument("--replace", action="store_true", help="erase PureDarwin's root partition and install it again")
     p.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--test-esp", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_root)
+    p = sub.add_parser("release", help="gather a release folder")
+    for name in ("loader", "kernel", "ramdisk", "root-image", "stage1", "stage2"):
+        p.add_argument("--" + name, type=pathlib.Path, required=True)
+    p.add_argument("--boot-args", required=True, help=f"with {ROOT_TOKEN} where the root device goes")
+    p.add_argument("--version", required=True)
+    p.add_argument("out", type=pathlib.Path)
+    p.set_defaults(func=cmd_release)
+    p = sub.add_parser("finish", help="add the root partition and point the boot files at it (sudo)")
+    p.add_argument("--release", type=pathlib.Path, required=True)
+    p.add_argument("--replace", action="store_true", help="erase PureDarwin's root partition and install it again")
+    p.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_finish)
+    p = sub.add_parser("status", help="what is installed, as far as it shows without root")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_status)
     args = parser.parse_args()
     args.func(args)
 
