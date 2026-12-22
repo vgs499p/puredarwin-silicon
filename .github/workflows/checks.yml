@@ -117,6 +117,11 @@ jobs:
               failed=1
             fi
           done
+          # firmware, boot stages and disk images are not ours to publish (tools/j713/CONTRIBUTING.md)
+          for f in $(git diff --name-only --diff-filter=AMR "$BASE" "$HEAD" -- '*.im4p' '*.dtb' '*.img' '*.trx' '*tpmtfw.bin' '*wififw.bin' '*m1n1.bin' '*boot.bin'); do
+            echo "::error file=$f::firmware, boot stages and disk images do not belong in the repository"
+            failed=1
+          done
           # a new source file says what it is and whose it is: a copyright line and an SPDX line near the top
           for f in $(git diff --name-only --diff-filter=A "$BASE" "$HEAD" -- '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' '*.m' '*.mm' '*.nix'); do
             case "$f" in src/ThirdParty/*|external/*|patches/*) continue ;; esac

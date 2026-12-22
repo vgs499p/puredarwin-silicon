@@ -8,7 +8,7 @@ PureDarwin builds Darwin from Apple's open source releases and fills the gaps wi
 
 ## This fork: MacBook Air M4 (J713)
 
-This is an unofficial fork of [PureDarwin](https://github.com/PureDarwin/PureDarwin), based on its commit `cc8e0b46`. Everything described below this section is PureDarwin's work. New here is experimental support for the 13-inch M4 MacBook Air: boot support, internal keyboard and trackpad, watchdog, SSD, USB and first GPU steps, plus an installer tool. So far it boots to a shell with a working keyboard; the trackpad, SSD, USB, GPU and multi-core parts have not been shown to work on hardware yet. See [tools/j713/README.md](tools/j713/README.md), and [tools/j713/LICENSING.md](tools/j713/LICENSING.md) for where the new code came from.
+This is an unofficial fork of [PureDarwin](https://github.com/PureDarwin/PureDarwin), based on its commit `cc8e0b46`. Everything described below this section is PureDarwin's work. New here is experimental support for the 13-inch M4 MacBook Air: boot support, drivers, and an installer app for macOS. On the Mac itself it starts from the SSD to the desktop on all 10 cores, with the keyboard, trackpad and USB 2 working. Wi-Fi is in progress, the GPU drivers have only been tested against models, and shutting down does not switch the Mac off yet. To help, read [the port's rules](tools/j713/CONTRIBUTING.md) first. See [tools/j713/README.md](tools/j713/README.md), and [tools/j713/LICENSING.md](tools/j713/LICENSING.md) for where the new code came from.
 
 ## What PureDarwin does today
 

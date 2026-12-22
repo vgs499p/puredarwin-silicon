@@ -1,7 +1,10 @@
 # PureDarwin on the 13-inch MacBook Air M4 (J713, T8132)
 
-Experimental. XNU starts but does not reach userspace yet; it boots from a RAM disk because
-there is no Apple storage driver.
+Experimental. It starts from the SSD to the desktop on all 10 cores, with the keyboard, trackpad and
+USB 2 working. Wi-Fi is in progress; the GPU drivers have only been tested against models.
+
+The easiest way to install is the [Mac app](installer/README.md). The rest of this page is the command
+line tool it uses. To change something, read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## Layout
 
@@ -12,7 +15,7 @@ as a 6 GB Gravity Linux install:
 |---|---|---|
 | startup stub (APFS) | 2.5 GB | m1n1 first stage, macOS firmware; made by Gravity Installer |
 | EFI System Partition | 1 GiB | m1n1 second stage (m1n1, U-Boot, DTB), xnu-loader, kernel collection, RAM disk, log files |
-| free | rest of what you choose | for the PureDarwin root, once XNU can reach the NVMe |
+| root (ext4) | rest of what you choose | PureDarwin, added by `pdm4.py finish` or `root` |
 
 Gravity's Linux mode would create the root partition too, but it requires 30 GB.
 
@@ -67,10 +70,24 @@ records the SHA-256 of every boot file, so a log can be tied to the build that w
 ## Input
 
 m1n1 cannot read the internal keyboard. PureDarwin can, with `pdmtp=1` in the boot arguments; the
-trackpad also needs Apple's firmware from this Mac (`tpfw.py`) and has not worked on hardware yet.
+trackpad also needs Apple's firmware from this Mac (`tpfw.py`). Both work on hardware.
 Choose PureDarwin from Startup Options (hold the power
 button), and use macOS's `bless`/Startup Disk to return.
 
 ## Licences
 
 See [LICENSING.md](LICENSING.md).
+
+## Desktop
+
+`desktop_root.py` makes a root with the Argon desktop from PureDarwin's released arm64 X13s image, which
+saves building LLVM and Mesa here. Unpack the release first:
+
+    zstd -d puredarwin-arm64-x13s-<version>.img.zst -o x13s.img
+    python3 tools/j713/desktop_root.py x13s.img desktop.img
+    sudo tools/j713/pdm4.py root --ramdisk desktop.img
+
+The desktop is drawn on the CPU into the firmware's framebuffer. IOGOPFramebuffer converts it to the panel's
+30-bit colour, at half size (1280x832 doubled), and on this board uses the rows beside the camera housing that
+m1n1 hides. `pdnotch=0` keeps the desktop below it. `test_gop.cpp` checks the conversion on the host.
+Logs are in `/var/log/argon.log` and `/var/log/neuswc.log`.

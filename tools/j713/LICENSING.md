@@ -18,8 +18,9 @@ The port was written with AI assistance.
 | `PDAppleMTP/PDAppleSMC.*` | PD | Linux `macsmc.c`, `gpio-macsmc.c`, `rtkit.c` (GPL-2.0-only OR MIT) |
 | `PDAppleMTP/PDAppleMTPHID.*` | PD | |
 | `PDAppleNVMe/*` | PD | Linux `nvme/host/apple.c` (GPL-2.0), `rtkit.c`, `sart.c` (GPL-2.0-only OR MIT), `pmgr-pwrstate.c`; m1n1 `nvme.c` |
-| `PDAppleUSB/*` | PD | Linux `dwc3-apple.c` (GPL-2.0), `apple-dart.c` (GPL-2.0-only); m1n1 |
-| `PDAppleAGX/*` | PD | Gravity Linux `drivers/gpu/drm/gravity` (GPL-2.0-only), m1n1's GPU handoff |
+| `PDAppleUSB/*` | PD | Linux `dwc3-apple.c` (GPL-2.0), `apple-dart.c` (GPL-2.0-only); m1n1 `spmi.c`, `tps6598x.c`; for `PDTypeC.*` also `spmi-apple-controller.c`, `tipd/core.c`, `tipd/spmi.c` (GPL-2.0) |
+| `PDAppleAGX/*` | PD | Gravity Linux `drivers/gpu/drm/gravity` (GPL-2.0-only) for the hardware and firmware facts, m1n1's GPU handoff |
+| `PDApplePCIe/*` | PD | Linux `pcie-apple.c` (GPL-2.0), `io-pgtable-dart.c` (GPL-2.0-only), `pinctrl-apple-gpio.c`, `brcmfmac` (ISC); m1n1 `pcie.c`, `dart.c` (GPL-2.0-or-later) |
 | `PDArmPlatformExpert/PDAppleWatchdog.*` | PD | Linux `apple_wdt.c` (GPL-2.0-only OR MIT) |
 | `PDArmPlatformExpert/PDAppleAIC.cpp`, `PDArmCPU.cpp` (changes) | PD | Linux `irq-apple-aic.c` (GPL-2.0-or-later), AsahiLinux/docs `hw/cpu/smp.md` (CC-BY-3.0), m1n1 `smp.c` |
 | `src/Kernel/xnu` (changes) | APSL-2.0, as the files changed | |
@@ -37,10 +38,10 @@ The port was written with AI assistance.
 - That comparison finds copied text, not every form of derivation. Because the GPL-only sources
   were read before writing, this is **not clean-room work**, and it is not legal advice.
   PureDarwin's [CONTRIBUTING.md](../../CONTRIBUTING.md) asks for this to be said before any of
-  it is offered upstream. `PDAppleAGX`, `PDAppleNVMe`, `PDAppleUSB` and the DART code in
+  it is offered upstream. `PDAppleAGX`, `PDAppleNVMe`, `PDApplePCIe`, `PDAppleUSB` and the DART code in
   `PDAppleMTP` are the parts to raise.
-- Code ported from Gravity's GPU driver would be GPL-2.0-only. It must not be put into these
-  files; it would need its own component, kept apart the way NOTICE describes.
+- Code from Gravity's GPU driver is GPL-2.0-only. It lives in its own component,
+  [addons-gpl/PDAppleAGXStart](../../addons-gpl/PDAppleAGXStart/README.md), and must not be put into these files.
 
 ## Not in this repository
 
@@ -49,6 +50,8 @@ out:
 
 - Apple's trackpad firmware (`tpmtfw.bin`, `*.im4p`). `tpfw.py` converts the copy in each Mac's
   own macOS.
+- Apple's and Broadcom's Wi-Fi firmware (`wififw.bin`). `wififw.py` packs the copy in each Mac's
+  own macOS; the file also holds that Mac's Wi-Fi address.
 - m1n1, U-Boot and the device tree (`m1n1.bin`, `boot.bin`, `*.dtb`): GPL-2.0-or-later, MIT and
   BSD. Get them, with their source, from their own projects.
 - Built kernels, RAM disks and loaders. A build combines code under several licences, so

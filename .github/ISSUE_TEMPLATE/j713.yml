@@ -1,0 +1,53 @@
+name: MacBook Air M4
+description: Installing or running PureDarwin on the 13-inch MacBook Air with M4
+title: "j713: <what went wrong>"
+labels: ["j713"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check photos and logs before you post them: no serial numbers, Wi-Fi addresses, network names or passwords.
+        Never attach wififw.bin, tpmtfw.bin or other firmware.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: How far it got
+      options:
+        - The installer, in macOS
+        - Startup options or the boot logo
+        - Text on the screen, then it stopped or restarted
+        - The desktop or a shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PureDarwin release
+      placeholder: "The version shown in the installer, for example v26"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac model
+      placeholder: "macOS 27.2.1, Mac16,12"
+    validations:
+      required: true
+  - type: textarea
+    id: args
+    attributes:
+      label: Boot arguments, if you changed them
+      render: text
+  - type: textarea
+    id: details
+    attributes:
+      label: What you did and what went wrong
+      description: In your own words. A photo of the screen helps when it stopped.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: From Save Logs in the installer app, or its Details text if the installer failed.
+      render: text

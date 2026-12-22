@@ -14,6 +14,9 @@ Those kinds of change, and the reasoning behind each, are:
 * [Changes the submitter cannot explain or defend in review](#how-this-is-enforced),
   whether or not a model was involved.
 
+This fork's MacBook Air M4 port has [additional rules](tools/j713/CONTRIBUTING.md) on sources, firmware,
+disk writing and testing.
+
 `CODING_STYLE.md` covers how code should look. This document covers everything else.
 
 ## Branches
