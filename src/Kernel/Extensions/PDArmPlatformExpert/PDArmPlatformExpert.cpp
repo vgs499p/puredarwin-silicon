@@ -69,9 +69,18 @@ pdArmHaltRestart(unsigned int type)
 
 	if (PE_parse_boot_argn("pdhaltlog", &log, sizeof(log)) && log != 0)
 		IOLog("pdhaltlog: psci handler, type %u\n", type);
+	if (type == kPEHaltCPU && PDAppleWatchdog_isOnlyReset()) {
+		// turning the power off takes the SMC, which has no driver yet
+		printf("PureDarwin has shut down. Hold the power button until the screen goes dark.\n");
+		return -1;
+	}
 	if (type == kPEHaltCPU) return PDArmCPU::systemReset(true);
 	// a requested restart only: a panic must stay on the screen, there is no serial log to go back to
 	if (type == kPERestartCPU) PDAppleWatchdog_reset();
+	if (PDAppleWatchdog_isOnlyReset()) {
+		if (type == kPERestartCPU) printf("PDAppleWatchdog: the SoC did not reset\n");
+		return -1;
+	}
 	if (type != kPERestartCPU && type != kPEPanicRestartCPU && type != kPEPanicRestartCPUNoCallouts)
 		return -1;
 	PDSun50iWatchdog_arm();

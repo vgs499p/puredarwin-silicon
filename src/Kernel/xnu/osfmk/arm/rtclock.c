@@ -523,7 +523,7 @@ machine_delay_until(uint64_t interval,
 	uint64_t now;
 
 	do {
-		__builtin_arm_wfe();
+		ml_poll_pause();
 		now = mach_absolute_time();
 	} while (now < deadline);
 }

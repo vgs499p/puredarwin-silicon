@@ -29,6 +29,12 @@
 #include <machine/asm.h>
 #include <arm64/machine_machdep.h>
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+#define POLL_PAUSE isb sy	// PD: see ml_poll_pause()
+#else
+#define POLL_PAUSE wfe
+#endif
+
 /* This section has all the code necessary for the atomic operations supported by
  * OSAtomicFifoEnqueue, OSAtomicFifoDequeue APIs in libplatform.
  *
@@ -435,7 +441,7 @@ Lenqueue_determine_success:
 	ldxr	w9, [x3]		// arm the monitor for the lock address
 	cbz		w9, Lenqueue_clear_monitor // lock is available, retry.
 
-	wfe						// Wait with monitor armed
+	POLL_PAUSE				// Wait with monitor armed
 
 	// Attempt #2
 	TRYLOCK_ENQUEUE x9
@@ -489,7 +495,7 @@ Ldequeue_determine_success:
 	ldxr	w9, [x2]		// arm the monitor for the lock address
 	cbz		w9, Ldequeue_clear_monitor // lock is available, retry.
 
-	wfe						// Wait with monitor armed
+	POLL_PAUSE				// Wait with monitor armed
 
 	// Attempt #2
 	TRYLOCK_DEQUEUE x9
@@ -590,7 +596,7 @@ Lno_preempt:
 	ldxr	w9, [x0]		// Snoop on lock and arm the monitor
 	cbz		w9, Lend_backoff // The lock seems to be available, return
 
-	wfe						// pause
+	POLL_PAUSE				// pause
 
 	b	Lno_preempt
 

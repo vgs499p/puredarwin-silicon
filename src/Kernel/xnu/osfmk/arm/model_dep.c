@@ -53,6 +53,7 @@
 #if ALTERNATE_DEBUGGER
 #include <arm64/alternate_debugger.h>
 #endif
+#include <arm/machine_routines.h>
 #include <machine/atomic.h>
 #include <machine/trap.h>
 #include <kern/spl.h>
@@ -1343,7 +1344,7 @@ DebuggerXCallReturn(
 	 */
 	while ((os_atomic_load_exclusive(&debug_cpus_spinning, acquire) != 0) &&
 	    (max_mabs_time == 0 || current_mabs_time < max_mabs_time)) {
-		__builtin_arm_wfe();
+		ml_poll_pause();
 		current_mabs_time = mach_absolute_time();
 	}
 	os_atomic_clear_exclusive();
@@ -1374,7 +1375,7 @@ wait_while_mp_kdp_trap(bool check_SIGPdebug)
 			found_SIGPdebug = true;
 			break;
 		}
-		__builtin_arm_wfe();
+		ml_poll_pause();
 	}
 	os_atomic_clear_exclusive();
 

@@ -446,6 +446,12 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
 			 * PE to retire immediately.
 			 */
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+			/* PD: costs power, but an E core may not wake from it, see ml_poll_pause() */
+			if (cdp->cpu_cluster_type == CLUSTER_TYPE_E) {
+				ml_poll_pause();
+			} else
+#endif
 			__builtin_arm_wfe();
 		}
 
@@ -617,7 +623,11 @@ cpu_idle(void)
 		typhoon_prepare_for_wfi();
 #endif
 		__builtin_arm_dsb(DSB_SY);
-#if HAS_RETENTION_STATE
+#if defined(ARM64_BOARD_CONFIG_T8132) && defined(PUREDARWIN_NO_KERNEL_INTEGRITY)
+		// Under m1n1 an M4 core loses its registers in WFI and wakes at m1n1's reset vector, and
+		// CPU_OVRD, which would keep it powered, is locked. WFE holds state, the event stream bounds it
+		(void)wfe_to_deadline_or_interrupt(cid, ~0ULL, cpu_data_ptr, false, false);
+#elif HAS_RETENTION_STATE
 		arm64_retention_wfi();
 #else
 		__builtin_arm_wfi();
@@ -709,6 +719,8 @@ extern void pd_early_video_mark(unsigned int stage);
 #define PD_CPU_MARK(stage) do { } while (0)
 #endif
 
+extern uint64_t pd_cntkctl_reset[MAX_CPUS];
+
 void
 cpu_init(void)
 {
@@ -776,7 +788,8 @@ cpu_init(void)
 			int type = cdp->cpu_cluster_type;
 
 			// secondaries get here with interrupts off, where console printf panics
-			kprintf("cpu %d: MIDR part 0x%03x, cluster type %s%s\n", cdp->cpu_number, part,
+			kprintf("cpu %d: MIDR part 0x%03x, cntkctl 0x%llx (was 0x%llx), cluster type %s%s\n", cdp->cpu_number, part,
+			    __builtin_arm_rsr64("CNTKCTL_EL1"), pd_cntkctl_reset[cdp->cpu_number],
 			    type == CLUSTER_TYPE_P ? "P" : type == CLUSTER_TYPE_E ? "E" : "SMP",
 			    (type == CLUSTER_TYPE_P && little) || (type == CLUSTER_TYPE_E && big) ? " (MISMATCH)" : "");
 		}

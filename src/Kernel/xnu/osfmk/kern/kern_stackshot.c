@@ -36,6 +36,7 @@
 #include <sys/stackshot.h>
 #if defined(__arm64__)
 #include <arm/cpu_internal.h>
+#include <arm/machine_routines.h>
 #elif defined(__riscv)
 #include <riscv/cpu_internal.h>
 #endif /* __arm64__ */
@@ -606,7 +607,7 @@ SECURITY_READ_ONLY_LATE(static uint32_t) max_tracebuf_size = SANE_TRACEBUF_SIZE;
 	} while (0); /* end kcd_exit_on_error */
 
 #if defined(__arm64__)
-#define loop_wait_noguard() __builtin_arm_wfe()
+#define loop_wait_noguard() ml_poll_pause()
 #elif defined(__x86_64__)
 #define loop_wait_noguard() __builtin_ia32_pause()
 #else

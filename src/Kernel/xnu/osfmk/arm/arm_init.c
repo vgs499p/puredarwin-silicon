@@ -367,6 +367,8 @@ volatile uint64_t pd_early_fb_depth;
 /*
  * Post-MMU early progress marker: draws a 64x64 white block in the bottom row
  * (stages 6..19) or the row above it (stages 20..39), at 128-pixel spacing,
+ * (80..87: a secondary CPU in arm_init_cpu, fifth row up; 100..107 the same for an E core and
+ * 108..110 its do_cacheid(), sixth row; 120 + n: CPU n entered panic, seventh row)
  * using the framebuffer identity mapping added to the bootstrap V=P tables.
  * After PE_create_console, use the mapped console framebuffer.
  */
@@ -403,6 +405,10 @@ pd_early_video_mark(unsigned int stage)
 #else
 #define pd_early_video_mark(stage) do { } while (0)
 #endif
+
+/* Aff2 is the core type on Apple Silicon, 1 on a P core */
+#define PD_SECONDARY_MARK(stage) \
+	pd_early_video_mark((stage) + (((__builtin_arm_rsr64("MPIDR_EL1") >> 16) & 1) ? 0 : 20))
 
 __startup_func
 void
@@ -822,12 +828,16 @@ volatile uint32_t pd_smp_marker;
 // computed KVA target, link register, kernel virtual base, kernel physical base
 volatile uint64_t pd_smp_diag[8];
 
+// CNTKCTL_EL1 as each secondary CPU came up, cpu_init() logs it
+uint64_t pd_cntkctl_reset[MAX_CPUS];
+
 void
 arm_init_cpu(
 	cpu_data_t      *cpu_data_ptr,
 	uint64_t __unused hib_header_phys)
 {
 	pd_smp_marker = 3;
+	PD_SECONDARY_MARK(80);
 
 #if __ARM_PAN_AVAILABLE__
 	__builtin_arm_wsr("pan", 1);
@@ -847,6 +857,7 @@ arm_init_cpu(
 
 
 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
+	PD_SECONDARY_MARK(81);
 
 #if APPLE_ARM64_ARCH_FAMILY
 	configure_late_apple_regs(false);
@@ -877,14 +888,17 @@ arm_init_cpu(
 #endif /* HIBERNATION */
 
 #if __arm64__
+	pd_cntkctl_reset[cpu_data_ptr->cpu_number] = __builtin_arm_rsr64("CNTKCTL_EL1");
 	wfe_timeout_init();
 	pmap_clear_user_ttb();
 	flush_mmu_tlb();
 #endif
 
 	cpu_machine_idle_init(FALSE);
+	PD_SECONDARY_MARK(82);
 
 	cpu_init();
+	PD_SECONDARY_MARK(83);
 
 #ifdef  APPLETYPHOON
 	if ((cpus_defeatures & (0xF << 4 * cpu_data_ptr->cpu_number)) != 0) {
@@ -895,6 +909,7 @@ arm_init_cpu(
 	 * drivers use mach_absolute_time() to implement rate control
 	 */
 	cpu_timebase_init(FALSE);
+	PD_SECONDARY_MARK(84);
 
 #if KPERF
 	/* kptimer_curcpu_up() must be called after cpu_timebase_init */
@@ -914,6 +929,7 @@ arm_init_cpu(
 		commpage_update_timebase();
 	}
 	PE_init_cpu();
+	PD_SECONDARY_MARK(85);
 #if __arm64__
 	apt_msg_init_cpu();
 #endif
@@ -921,6 +937,7 @@ arm_init_cpu(
 	fiq_context_init(TRUE);
 	cpu_data_ptr->rtcPop = EndOfAllTime;
 	timer_resync_deadlines();
+	PD_SECONDARY_MARK(86);
 
 	processor_t processor = PERCPU_GET_RELATIVE(processor, cpu_data, cpu_data_ptr);
 	bool should_kprintf = processor_should_kprintf(processor, true);
@@ -962,6 +979,7 @@ arm_init_cpu(
 	}
 #endif
 
+	PD_SECONDARY_MARK(87);
 	secondary_cpu_main(NULL);
 }
 

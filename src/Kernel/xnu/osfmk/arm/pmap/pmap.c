@@ -3927,7 +3927,7 @@ pmap_tte_remove(
 					continue;
 				}
 				if (os_atomic_load_exclusive(&cpu_data->inflight_disconnect, relaxed)) {
-					__builtin_arm_wfe();
+					ml_poll_pause();
 					inflight_disconnect = true;
 					continue;
 				}

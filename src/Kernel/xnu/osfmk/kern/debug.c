@@ -167,6 +167,12 @@ unsigned int    current_debugger = 0;
 unsigned int    active_debugger = 0;
 SECURITY_READ_ONLY_LATE(unsigned int)    panicDebugging = FALSE;
 unsigned int    kernel_debugger_entry_count = 0;
+// PD: set as the first CPU enters panic(), before it stops the others. The console and kprintf stop
+// waiting for their locks from then on, whoever holds one may never run again
+_Atomic bool    pd_panic_entered = false;
+#if defined(ARM64_BOARD_CONFIG_T8132)
+static _Atomic unsigned int pd_panic_announced = 0;
+#endif
 
 #if DEVELOPMENT || DEBUG
 unsigned int    panic_test_failure_mode = PANIC_TEST_FAILURE_MODE_BADPTR;
@@ -1274,6 +1280,35 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
 		paniclog_append_noflush("Kernel panicked very early before serial init, spinning forever...\n");
 		panic_spin_forever();
 	}
+
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	/*
+	 * PD: say so before anything else. The usual path first signals every other CPU and may wait on a
+	 * console lock one of them holds, and a CPU that is still starting can hang there without a word.
+	 */
+	{
+		extern void pd_early_video_mark(unsigned int stage);
+		unsigned int me = cpu_number();
+		os_atomic_store(&pd_panic_entered, true, release);
+		pd_early_video_mark(120 + (me % 20));
+		if (os_atomic_inc_orig(&pd_panic_announced, relaxed) < 2) {
+			va_list pd_args;
+			char pd_buf[256];
+
+			va_copy(pd_args, *panic_args);
+			vsnprintf(pd_buf, sizeof(pd_buf), panic_format_str, pd_args);
+			va_end(pd_args);
+			for (const char *c = "\nPD panic: "; *c; c++) {
+				PE_kputc(*c);
+			}
+			PE_kputc('c'); PE_kputc('p'); PE_kputc('u'); PE_kputc((char)('0' + me % 10)); PE_kputc(' ');
+			for (const char *c = pd_buf; *c; c++) {
+				PE_kputc(*c);
+			}
+			PE_kputc('\n');
+		}
+	}
+#endif
 
 	/* optionally call sync, to reduce lost logs on restart, avoid on recursive panic. Unsafe due to unbounded sync() duration */
 	if ((panic_options_mask & DEBUGGER_OPTION_SYNC_ON_PANIC_UNSAFE) && (CPUDEBUGGERCOUNT == 0)) {

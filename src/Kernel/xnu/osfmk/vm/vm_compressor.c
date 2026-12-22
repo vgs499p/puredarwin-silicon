@@ -1621,7 +1621,7 @@ atomic_wait(_Atomic int *val, int target)
 {
 	while (os_atomic_load(val, acquire) != target) {
 #if defined(__arm64__)
-		__builtin_arm_wfe();
+		ml_poll_pause();
 #elif defined(__x86_64__) /* __arm64__ */
 		__builtin_ia32_pause();
 #endif /* __x86_64__ */

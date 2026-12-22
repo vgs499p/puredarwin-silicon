@@ -177,7 +177,7 @@ serial_poll(void)
 {
 #if __arm64__
 	if (!uart_hibernation) {
-		__builtin_arm_wfe();
+		ml_poll_pause();
 	}
 #endif
 }

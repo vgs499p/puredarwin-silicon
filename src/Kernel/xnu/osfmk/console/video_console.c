@@ -1251,7 +1251,15 @@ void
 vcputc_options(char c, __unused bool poll)
 {
 	if (gc_initialized && gc_enabled && !gc_panic_muted) {
-		VCPUTC_LOCK_LOCK();
+		// PD: a panic halts the other CPUs wherever they are, maybe holding this lock while drawing.
+		// The panicking CPU then draws without it, or the panic would hang with nothing on screen
+		bool locked = true;
+		if (__improbable(kernel_debugger_entry_count > 0 || panic_active() ||
+		    os_atomic_load(&pd_panic_entered, relaxed))) {
+			locked = lck_ticket_lock_try(&vcputc_lock, &vconsole_lck_grp);
+		} else {
+			VCPUTC_LOCK_LOCK();
+		}
 		if (gc_enabled) {
 			gc_hide_cursor(gc_x, gc_y);
 			gc_putchar(c);
@@ -1260,7 +1268,9 @@ vcputc_options(char c, __unused bool poll)
 #if SCHED_HYGIENE_DEBUG
 		abandon_preemption_disable_measurement();
 #endif /* SCHED_HYGIENE_DEBUG */
-		VCPUTC_LOCK_UNLOCK();
+		if (locked) {
+			VCPUTC_LOCK_UNLOCK();
+		}
 	}
 
 	/*
@@ -2864,7 +2874,7 @@ vc_panic_console_set(vm_offset_t base, uint32_t width, uint32_t height, uint32_t
 	// clear the base first so a panic in between sees no scanout rather than a torn one
 	vc_panic_fb.base = 0;
 	__compiler_barrier();
-	if (base == 0 || depth != 32 || width < ISO_CHAR_WIDTH || height < ISO_CHAR_HEIGHT ||
+	if (base == 0 || (depth != 32 && depth != 30) || width < ISO_CHAR_WIDTH || height < ISO_CHAR_HEIGHT ||
 	    rowbytes < width * 4) {
 		return;
 	}
@@ -2882,9 +2892,9 @@ vc_panic_takeover(void)
 {
 	vm_offset_t base = vc_panic_fb.base;
 
-	// the font must already be rendered for 32 bit pixels
+	// the font must already be rendered for 4 byte pixels, and at the scanout's own depth
 	if (base == 0 || gc_panic_console || !gc_initialized || vc_rendered_font == NULL ||
-	    vc_rendered_char_size != ISO_CHAR_HEIGHT * ISO_CHAR_WIDTH * 4) {
+	    vc_rendered_char_size != ISO_CHAR_HEIGHT * ISO_CHAR_WIDTH * 4 || vinfo.v_depth != vc_panic_fb.depth) {
 		return;
 	}
 	gc_panic_console = TRUE;

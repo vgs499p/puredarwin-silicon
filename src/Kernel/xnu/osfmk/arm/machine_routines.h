@@ -779,6 +779,16 @@ extern kern_return_t ml_interrupt_prewarm(uint64_t deadline);
 /* Bytes available on current stack */
 vm_offset_t ml_stack_remaining(void);
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+/*
+ * PD: under m1n1 a WFE on an M4 E core can outlast both the store it waits for and the timebase's
+ * event stream, so a loop that polls for something must not sleep in one
+ */
+#define ml_poll_pause()         __builtin_arm_isb(0xf /* sy */)
+#else
+#define ml_poll_pause()         __builtin_arm_wfe()
+#endif
+
 #ifdef MACH_KERNEL_PRIVATE
 uint32_t        get_fpscr(void);
 void            set_fpscr(uint32_t);

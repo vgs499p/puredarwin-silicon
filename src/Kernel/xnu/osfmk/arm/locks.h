@@ -112,7 +112,11 @@ extern bool                has_lock_pv;
 #define LOCK_SNOOP_SPINS_MCS    10
 #define LOCK_PRETEST            0
 
+#if defined(ARM64_BOARD_CONFIG_T8132)
+#define wait_for_event()        __builtin_arm_isb(0xf)  /* PD: see ml_poll_pause() */
+#else
 #define wait_for_event()        __builtin_arm_wfe()
+#endif
 
 #ifndef __BUILDING_XNU_LIB_UNITTEST__
 #if SCHED_HYGIENE_DEBUG

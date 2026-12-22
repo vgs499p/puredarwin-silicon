@@ -120,8 +120,14 @@ kprintf(const char *fmt, ...)
 		 * This allows interrupts to be handled while waiting but
 		 * interrupts are disabled once we have the lock.
 		 */
+		bool locked = true;
 		state = ml_set_interrupts_enabled(FALSE);
 		while (!simple_lock_try(&kprintf_lock, LCK_GRP_NULL)) {
+			// PD: its holder may have been stopped by the panic this line belongs to
+			if (os_atomic_load(&pd_panic_entered, relaxed)) {
+				locked = false;
+				break;
+			}
 			ml_set_interrupts_enabled(state);
 			ml_set_interrupts_enabled(FALSE);
 		}
@@ -133,7 +139,9 @@ kprintf(const char *fmt, ...)
 
 		_doprnt_log(fmt, &listp, PE_kputc, 16);
 
-		simple_unlock(&kprintf_lock);
+		if (locked) {
+			simple_unlock(&kprintf_lock);
+		}
 
 #if SCHED_HYGIENE_DEBUG
 		/*

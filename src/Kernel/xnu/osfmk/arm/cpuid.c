@@ -462,8 +462,11 @@ arm_mvfp_info(void)
 #if defined(ARM64_BOARD_CONFIG_T8132)
 extern void pd_early_video_mark(unsigned int stage);
 #define PD_CACHE_MARK(stage) do { if (startup_phase < STARTUP_SUB_KPRINTF) pd_early_video_mark(stage); } while (0)
+/* the first E core's way through here, sixth row up */
+#define PD_CACHE_LATE_MARK(stage) do { if (startup_phase >= STARTUP_SUB_KPRINTF) pd_early_video_mark(stage); } while (0)
 #else
 #define PD_CACHE_MARK(stage) do { } while (0)
+#define PD_CACHE_LATE_MARK(stage) do { } while (0)
 #endif
 
 void
@@ -608,8 +611,14 @@ do_cacheid(void)
 	if (cpuid_cache_info_p == cpuid_cache_info_boot_cpu) {
 		cpuid_cache_info_p->c_valid = true;
 	} else {
+		PD_CACHE_LATE_MARK(108);
 		os_atomic_store(&cpuid_cache_info_p->c_valid, true, release);
+#if !defined(ARM64_BOARD_CONFIG_T8132)
+		/* PD: on T8132 cache_info_type() polls. This CPU is still in cpu_init(), waking a thread
+		 * from here would go through the scheduler and signal the other cluster */
 		thread_wakeup((event_t)&cpuid_cache_info_p->c_valid);
+#endif
+		PD_CACHE_LATE_MARK(109);
 	}
 
 	PD_CACHE_MARK(48);
@@ -623,6 +632,7 @@ do_cacheid(void)
 	    (cpuid_cache_info_p->c_unified) ? "unified" : "separate",
 	    cpuid_cache_info_p->c_assoc,
 	    cpuid_cache_info_p->c_linesz);
+	PD_CACHE_LATE_MARK(110);
 }
 
 cache_info_t   *
@@ -647,7 +657,11 @@ cache_info_type(cluster_type_t cluster_type)
 	}
 
 	while (!os_atomic_load(&ret->c_valid, acquire)) {
+#if defined(ARM64_BOARD_CONFIG_T8132)
+		assert_wait_timeout((event_t)&ret->c_valid, THREAD_UNINT, 10, 1000 * 1000);
+#else
 		assert_wait((event_t)&ret->c_valid, THREAD_UNINT);
+#endif
 		if (os_atomic_load(&ret->c_valid, relaxed)) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
 		} else {

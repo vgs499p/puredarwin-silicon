@@ -29,6 +29,7 @@
 
 static IOMemoryMap *gAppleWdtMap;
 static volatile uint32_t *gAppleWdt;
+static bool gIsJ713;
 
 static bool
 is_j713(void)
@@ -64,7 +65,8 @@ PDAppleWatchdog_start(void)
 {
 	uint32_t off = 1;
 
-	if (!is_j713()) return;
+	gIsJ713 = is_j713();
+	if (!gIsJ713) return;
 
 	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(kJ713WDT, kJ713WDTSize, kIODirectionInOut);
 	if (md != NULL) {
@@ -93,13 +95,20 @@ PDAppleWatchdog_start(void)
 	}
 }
 
+bool
+PDAppleWatchdog_isOnlyReset(void)
+{
+	return gIsJ713;
+}
+
 void
 PDAppleWatchdog_reset(void)
 {
 	if (gAppleWdt == NULL) return;
-	wdt_write(kWDCtrl(kWDSystem), kWDCtrlResetEn);
-	wdt_write(kWDBiteTime(kWDSystem), 0);
+	/* m1n1's order: armed last, with the deadline and the count already in place */
+	wdt_write(kWDBiteTime(kWDSystem), 0x100000);
 	wdt_write(kWDCurTime(kWDSystem), 0);
+	wdt_write(kWDCtrl(kWDSystem), kWDCtrlResetEn);
 	(void)wdt_read(kWDCurTime(kWDSystem));
 	IODelay(200000);
 }

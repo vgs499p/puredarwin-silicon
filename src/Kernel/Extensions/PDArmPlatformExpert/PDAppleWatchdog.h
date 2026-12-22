@@ -7,6 +7,8 @@
 // turns off the watchdog the boot chain left running, does nothing on other machines
 void PDAppleWatchdog_start(void);
 // resets the SoC through the watchdog, returns only if there is none or it did not fire
+// true on the j713, where the watchdog is the only reset: m1n1 leaves no PSCI, and its smc would panic
+bool PDAppleWatchdog_isOnlyReset(void);
 void PDAppleWatchdog_reset(void);
 
 #endif

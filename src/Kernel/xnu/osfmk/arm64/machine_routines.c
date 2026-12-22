@@ -111,7 +111,13 @@ SECURITY_READ_ONLY_LATE(uint64_t) cluster_pio_ro_ctl_mask_glb = 0;
 static uint8_t cluster_initialized = 0;
 #endif
 
-MACHINE_TIMEOUT_DEV_WRITEABLE(LockTimeOut, "lock", 6e6 /* 0.25s */, MACHINE_TIMEOUT_UNIT_TIMEBASE, NULL);
+#if defined(ARM64_BOARD_CONFIG_T8132)
+/* PD: the screen is the only console here, and an E core can hold its lock while it scrolls */
+#define PD_LOCK_TIMEOUT         48e6    /* 2s */
+#else
+#define PD_LOCK_TIMEOUT         6e6     /* 0.25s */
+#endif
+MACHINE_TIMEOUT_DEV_WRITEABLE(LockTimeOut, "lock", PD_LOCK_TIMEOUT, MACHINE_TIMEOUT_UNIT_TIMEBASE, NULL);
 machine_timeout_t LockTimeOutUsec; // computed in ml_init_lock_timeout
 
 MACHINE_TIMEOUT_DEV_WRITEABLE(TLockTimeOut, "ticket-lock", 3e6 /* 0.125s */, MACHINE_TIMEOUT_UNIT_TIMEBASE, NULL);
@@ -1454,10 +1460,12 @@ ml_get_boot_cluster_type(void)
 int
 ml_get_cpu_number(uint32_t phys_id)
 {
-	phys_id &= MPIDR_AFF1_MASK | MPIDR_AFF0_MASK;
+	const uint32_t aff_mask = MPIDR_AFF1_MASK | MPIDR_AFF0_MASK;
+	phys_id &= aff_mask;
 
 	for (unsigned i = 0; i < topology_info.num_cpus; i++) {
-		if (topology_info.cpus[i].phys_id == phys_id) {
+		// an FDT's reg has the whole affinity, with Apple's core type in Aff2 (P core 1: 0x10101)
+		if ((topology_info.cpus[i].phys_id & aff_mask) == phys_id) {
 			return i;
 		}
 	}
@@ -2741,6 +2749,8 @@ _enable_timebase_event_stream(uint32_t bit_index)
 
 	uint64_t cntkctl = __builtin_arm_rsr64(KERNEL_CNTKCTL_EL1);
 
+	/* PD: the reset value is unknown, and bit 17 (EVNTIS) makes the stream 256 times slower */
+	cntkctl &= ~(CNTKCTL_EL1_EVENTI_MASK | (1ULL << 17));
 	cntkctl |= (bit_index << CNTKCTL_EL1_EVENTI_SHIFT);
 	cntkctl |= CNTKCTL_EL1_EVNTEN;
 	cntkctl |= CNTKCTL_EL1_EVENTDIR; /* 1->0; why not? */

@@ -756,6 +756,7 @@ extern unsigned int     current_debugger;
 
 extern unsigned int     active_debugger;
 extern unsigned int     kernel_debugger_entry_count;
+extern _Atomic bool     pd_panic_entered;
 
 extern unsigned int     panicDebugging;
 

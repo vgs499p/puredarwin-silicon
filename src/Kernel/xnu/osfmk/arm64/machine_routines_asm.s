@@ -781,7 +781,11 @@ LEXT(_copyin_atomic32_wait_if_equals)
 	mov		x0, ESTALE
 	b.ne		1f
 	mov		x0, #0
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	isb		sy	// PD: see ml_poll_pause()
+#else
 	wfe
+#endif
 1:
 	clrex
 	/*
@@ -1368,7 +1372,11 @@ LEXT(_copyin_atomic32_wait_if_equals_unchecked)
 	mov		x0, ESTALE
 	b.ne	1f
 	mov		x0, #0
+#if defined(ARM64_BOARD_CONFIG_T8132)
+	isb		sy	// PD: see ml_poll_pause()
+#else
 	wfe
+#endif
 1:
 	clrex
 	/*
