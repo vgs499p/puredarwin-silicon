@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
 """Makes the M4 Air's desktop root from PureDarwin's released arm64 X13s image.
 
     desktop_root.py x13s.img desktop.img [--add HOST_FILE:/path/in/root ...]

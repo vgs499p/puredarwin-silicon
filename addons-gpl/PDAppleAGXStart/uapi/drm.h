@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MIT */
 /* what asahi_drm.h needs of drm.h to be read outside the kernel */
 #include <stdint.h>
 #include <sys/ioctl.h>
