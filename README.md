@@ -119,8 +119,7 @@ the installer app and these pages. They were written with AI assistance.
 
 Hardware facts come from [Asahi Linux](https://asahilinux.org) and [Gravity Linux](https://gravitylinux.org), and m1n1
 starts it all. The part of the installer that changes partitions and finishes in Recovery is a changed
-[Gravity Installer](https://github.com/GravityLinux/installer); Gravity Linux does not make or support this version. The installer app and the status page take their idea, not their code, from
-[Aurora Silicon](https://github.com/aurora-silicon).
+[Gravity Installer](https://github.com/GravityLinux/installer); Gravity Linux does not make or support this version.
 
 Each file states its own licence. [LICENSING.md](tools/j713/LICENSING.md) says where the new files came from, and
 [NOTICE](NOTICE) lists the projects PureDarwin builds on. This project is not connected to Apple.
