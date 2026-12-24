@@ -45,6 +45,7 @@ PDBCMWiFi::init(PDAPCIeBus *bus, PDBCMRings *rings)
     fScanVersion = 1;
     fJoinVersion = 0;
     fPower = fScanning = fWithKey = fAssociated = fKeyed = false;
+    fScanShapeShown = fScanRefusalShown = false;
     fState = kIdle;
 }
 
@@ -290,8 +291,25 @@ PDBCMWiFi::scanResult(const uint8_t *data, uint32_t length)
     }
     uint32_t v = get32(b), size = get32(b + 4), ieAt = get16(b + 116), ieLength = get32(b + 120);
 
-    if (v < 109 || v > 112 || size > length - 12 || size < 124 || b[18] > 32) {
-        fBus->log("a scan result this driver cannot read, version", v);
+    /* newer versions add fields at the end, and each entry says where its elements start; the M4's
+     * firmware sends 116, which Linux does not list, so the parts have to agree with each other */
+    bool readable = v >= 109 && size <= length - 12 && size >= 124 && b[18] <= 32 &&
+        ieAt >= 124 && ieAt <= size && ieLength <= size - ieAt;
+    if (readable && ieLength >= 2 && b[ieAt] == 0 && b[ieAt + 1] <= ieLength - 2) {
+        /* the first element repeats the name; a hidden network's is empty or zeros */
+        const uint8_t *name = b + ieAt + 2;
+        uint32_t n = b[ieAt + 1];
+
+        readable = n == 0 || b[18] == 0 || name[0] == 0 || b[19] == 0 || (n == b[18] && memcmp(name, b + 19, n) == 0);
+    }
+    if (!fScanShapeShown || (!readable && !fScanRefusalShown)) {
+        fBus->log(readable ? "scan results: entry version" : "a scan result this driver cannot read, version", v);
+        fBus->log("  its size << 16 | where its elements start", size << 16 | (ieAt & 0xffff));
+        fBus->log("  the elements' size << 16 | the event's size", ieLength << 16 | (length & 0xffff));
+        fScanShapeShown = true;
+        fScanRefusalShown = fScanRefusalShown || !readable;
+    }
+    if (!readable) {
         return;
     }
     memcpy(n.bssid, b + 8, 6);
@@ -306,17 +324,13 @@ PDBCMWiFi::scanResult(const uint8_t *data, uint32_t length)
     n.rssi = (int16_t)get16(b + 78);
     n.security = (n.capability & 0x10) ? kPDSecurityWEP : kPDSecurityOpen;
     n.seen = true;
-    if (ieAt <= size && ieLength <= size - ieAt) {
-        const uint8_t *p = b + ieAt, *end = p + ieLength;
+    for (const uint8_t *p = b + ieAt, *end = p + ieLength; end - p >= 2 && p[1] <= end - p - 2; p += 2 + p[1]) {
+        static const uint8_t wpa[4] = { 0x00, 0x50, 0xf2, 0x01 };
 
-        for (; end - p >= 2 && p[1] <= end - p - 2; p += 2 + p[1]) {
-            static const uint8_t wpa[4] = { 0x00, 0x50, 0xf2, 0x01 };
-
-            if (p[0] == 48) {
-                readSecurity(&n, p + 2, p[1], true);
-            } else if (p[0] == 221 && p[1] >= 4 && memcmp(p + 2, wpa, 4) == 0) {
-                readSecurity(&n, p + 6, p[1] - 4u, false);
-            }
+        if (p[0] == 48) {
+            readSecurity(&n, p + 2, p[1], true);
+        } else if (p[0] == 221 && p[1] >= 4 && memcmp(p + 2, wpa, 4) == 0) {
+            readSecurity(&n, p + 6, p[1] - 4u, false);
         }
     }
 

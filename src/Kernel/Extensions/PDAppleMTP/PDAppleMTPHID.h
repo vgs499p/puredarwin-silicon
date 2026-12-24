@@ -15,12 +15,16 @@ class PDAppleMTPHID : public IOHIDDevice {
     OSDeclareDefaultStructors(PDAppleMTPHID);
 
 public:
+    enum { kMaxOutput = 7 };
     static PDAppleMTPHID *withInterface(UInt8 index, const char *name, const UInt8 *descriptor, UInt32 length,
                                         UInt16 vendor, UInt16 product, UInt16 version, const char *serial);
     void input(const UInt8 *report, UInt32 length);
+    /* the newest output report nobody took yet, id first; its length, or 0. For the thread that owns the MTP */
+    UInt32 takeOutput(UInt8 report[kMaxOutput]);
 
     virtual bool handleStart(IOService *provider) APPLE_KEXT_OVERRIDE;
     virtual void free(void) APPLE_KEXT_OVERRIDE;
+    virtual IOReturn setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options = 0) APPLE_KEXT_OVERRIDE;
     virtual IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const APPLE_KEXT_OVERRIDE;
     virtual OSString *newTransportString() const APPLE_KEXT_OVERRIDE;
     virtual OSString *newManufacturerString() const APPLE_KEXT_OVERRIDE;
@@ -41,6 +45,7 @@ private:
     char fSerial[64];
     OSData *fDescriptor;
     IOBufferMemoryDescriptor *fReport;
+    volatile UInt64 fOutput;        /* length in the lowest byte, the report above it; 0 is none */
 };
 
 #endif

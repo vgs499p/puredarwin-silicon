@@ -1,0 +1,79 @@
+#!/bin/sh
+# pd-gpu - programs on the M4's GPU, with Gravity Linux's Mesa, which has a place of its own beside the
+# system's Mesa until it is trusted
+#
+#   pd-gpu test                     is the GPU there, and does it draw a triangle right
+#   pd-gpu run COMMAND [ARGUMENTS]  one program on it
+#   sudo pd-gpu status              what draws the desktop now, and how long its last frames took
+#   sudo pd-gpu desktop once        the desktop on it, until the next time it starts
+#   sudo pd-gpu desktop on|off      the desktop on it from now on, or on the CPU again
+#
+# Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
+
+G=/usr/local/gravity
+NODE=/dev/dri/renderD128
+STATE=/var/db/pd-gpu-desktop
+
+on_gpu() {
+	env DYLD_LIBRARY_PATH=$G/lib VK_DRIVER_FILES=$G/share/vulkan/icd.d/gravity_icd.json \
+		DRIRC_CONFIGDIR=$G/share/drirc.d "$@"
+}
+
+there() {
+	[ -e $NODE ] && return 0
+	echo "pd-gpu: the GPU is not ready ($NODE is missing). It comes up a minute or two after the start;"
+	echo "        what it said: sudo dmesg | grep -i -e agx -e asahi -e 'pd platform'"
+	return 1
+}
+
+case "$1" in
+test)
+	there || exit 1
+	echo "== Vulkan"
+	on_gpu vulkaninfo --summary 2>&1 | grep -i -E "deviceName|driverName|driverInfo|apiVersion|error|fail" | head -12
+	echo "== a triangle, drawn and read back"
+	said=$(on_gpu $G/bin/pdgltri bench 2>&1)
+	r=$?
+	echo "$said"
+	# without its Vulkan driver Mesa quietly draws on the CPU
+	case "$said" in *softpipe*|*llvmpipe*|*swrast*)
+		echo "pd-gpu: FAILED (that was drawn on the CPU)"
+		exit 1 ;;
+	esac
+	[ $r = 0 ] && echo "pd-gpu: the GPU draws right" || echo "pd-gpu: FAILED ($r)"
+	exit $r ;;
+status)
+	[ "$(id -u)" = 0 ] || { echo "pd-gpu: this needs sudo"; exit 1; }
+	# the last desktop to start is the one running
+	awk '/compositing with/ { how = $0; frames = gpu = threads = screen = "" } /presents/ { frames = $0 }
+		/ARGON-FB gpu/ { gpu = $0 } /ARGON-FB threads/ { threads = $0 }
+		/straight to the|reach the screen|to the screen itself|cannot draw into|compositing failed/ { screen = $0 }
+		END {
+			if (how ~ /GL/) print "the GPU stacks the windows; programs still draw what is in them on the CPU"
+			else print "the CPU draws the desktop"
+			if (how != "") print "  " how
+			if (screen != "") print "  " screen
+			if (frames != "") print "  " frames
+			if (gpu != "") print "  " gpu
+			if (threads != "") print "  " threads
+		}' /var/log/neuswc.log ;;
+run)
+	shift
+	[ $# -gt 0 ] || { echo "usage: pd-gpu run COMMAND [ARGUMENTS]"; exit 2; }
+	there || exit 1
+	on_gpu "$@" ;;
+desktop)
+	case "$2" in once|on|off) ;; *) echo "usage: sudo pd-gpu desktop once|on|off"; exit 2 ;; esac
+	[ "$(id -u)" = 0 ] || { echo "pd-gpu: this needs sudo"; exit 1; }
+	if [ "$2" = off ]; then
+		rm -f $STATE
+	else
+		there || exit 1
+		echo "$2" > $STATE || exit 1
+	fi
+	echo "pd-gpu: the desktop starts again now, and its programs close"
+	exec launchctl kickstart -k system/org.puredarwin.argon ;;
+*)
+	sed -n 's/^# \{0,1\}//; 2,10p' "$0"
+	exit 2 ;;
+esac

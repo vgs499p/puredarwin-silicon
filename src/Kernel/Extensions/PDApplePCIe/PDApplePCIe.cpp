@@ -347,7 +347,9 @@ PDApplePCIe::run(void)
     }
 
     fPort.init(&fBus);
-    if (!fBus.map() || !fPort.linkUp() || !fPort.identify(&id)) {
+    bool up = fBus.map() && fPort.linkUp();
+    publishResource("PDAppleWLANPowerDone", kOSBooleanTrue);    /* PDAppleSMCBattery waits for this */
+    if (!up || !fPort.identify(&id)) {
         LOG("Wi-Fi chip not identified");
         return;
     }

@@ -12,6 +12,7 @@ target_sources(PDArmPlatformExpert PRIVATE
     PDSun50iWatchdog.cpp
     PDTegraWatchdog.cpp
     PDAppleWatchdog.cpp
+    PDAppleCPUSpeed.cpp
     PDPerfControl.cpp
     PDSun60iDVFS.cpp
     PDQcomEPSS.cpp

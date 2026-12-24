@@ -16,7 +16,7 @@ for h in $(sed -n 's/^#include <\(.*\)>.*/\1/p' "$drm/pd_asahi_drv.c") pd_fbsd_o
     mkdir -p "$out/inc/$(dirname "$h")"
     echo "#include \"$drm/tests/linux.h\"" > "$out/inc/$h"
 done
-echo "#include \"$drm/include/uapi/drm/asahi_drm.h\"" >> "$out/inc/drm/asahi_drm.h"
+for h in asahi_drm.h pd_asahi_drm.h; do echo "#include \"$drm/include/uapi/drm/$h\"" >> "$out/inc/drm/$h"; done
 : > "$out/inc/drm.h"
 for f in "$drm/pd_asahi_drv.c" "$drm/tests/fake.c"; do
     cc -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -fsanitize=address,undefined \

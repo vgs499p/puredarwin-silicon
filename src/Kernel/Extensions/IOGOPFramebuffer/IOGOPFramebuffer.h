@@ -96,5 +96,10 @@ public:
     IOBufferMemoryDescriptor *scaledBuffer(uint32_t index);
     IOReturn presentScaled(uint32_t index, uint64_t *sequence);
 
+    // PDGOPScreen.h
+    virtual IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction,
+                                          void *p1, void *p2, void *p3, void *p4) override;
+    using IOFramebuffer::callPlatformFunction;
+
     virtual IOItemCount getDisplayModeCount( void ) override;
 };

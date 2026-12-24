@@ -53,6 +53,9 @@ enum { kHello = 1, kHelloReply = 2, kStartEP = 5, kSetIOPPower = 6, kIOPPowerAck
 #define kCSTS               0x1c
 #define kCSTSReady          1u
 #define kCSTSFatal          2u
+#define kCCStop             (1u << 14)      /* a normal shutdown */
+#define kCSTSStop           (3u << 2)
+#define kCSTSStopped        (2u << 2)
 #define kAQA                0x24
 #define kASQ                0x28
 #define kACQ                0x30
@@ -652,6 +655,32 @@ PDAppleANS::flush(void)
     c.opcode = kFlush;
     c.nsid = 1;
     return execute(&fIO, c);
+}
+
+bool
+PDAppleANS::stop(void)
+{
+    bool written = !anyWritable() || flush();
+    uint32_t csts = 0;
+
+    if (fDead) {
+        return false;
+    }
+    fBus->write32(ANSBus::kNVMe, kCC, kCCEntrySizes | kCCEnable | kCCStop);
+    for (uint32_t ms = 0; ms < 5000; ms++) {
+        csts = fBus->read32(ANSBus::kNVMe, kCSTS);
+        if ((csts & kCSTSStop) == kCSTSStopped) {
+            break;
+        }
+        poll();
+        fBus->delayUS(1000);
+    }
+    fDead = true;               /* it takes no more commands */
+    if ((csts & kCSTSStop) != kCSTSStopped) {
+        say("the controller did not stop (CSTS 0x%x)", csts);
+        return false;
+    }
+    return written;
 }
 
 static uint32_t

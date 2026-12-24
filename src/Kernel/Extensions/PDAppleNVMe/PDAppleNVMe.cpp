@@ -13,6 +13,8 @@
 
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/storage/IOStorage.h>
@@ -116,7 +118,7 @@ public:
 };
 
 struct DiskRequest {
-    enum Kind { kRead, kWrite, kWriteThrough, kFlush } kind;
+    enum Kind { kRead, kWrite, kWriteThrough, kFlush, kStop } kind;
     DiskRequest *next;
     IOMemoryDescriptor *buffer;
     UInt64 block, blocks;
@@ -173,17 +175,18 @@ public:
     bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
     IOReturn submitRequest(DiskRequest::Kind kind, IOMemoryDescriptor *buffer, UInt64 block, UInt64 blocks,
         IOStorageCompletion *completion);
-    IOReturn flushAndWait(void);
+    IOReturn flushAndWait(DiskRequest::Kind kind = DiskRequest::kFlush);
 
 private:
     PDKernelANSBus fBus;
     PDAppleANS fANS;
     IOLock *fLock;
-    bool fWrites;
+    bool fWrites, fServing;
     DiskRequest *fFirst;
     DiskRequest **fLast;
 
     static void threadMain(void *arg, wait_result_t wr);
+    static IOReturn powerChange(void *target, void *, UInt32 message, IOService *, void *, vm_size_t);
     void run(void);
     bool publishDisk(void);
     void serve(DiskRequest *request);
@@ -278,11 +281,11 @@ flushDone(void *target, void *, IOReturn status, UInt64)
 }
 
 IOReturn
-PDAppleNVMe::flushAndWait(void)
+PDAppleNVMe::flushAndWait(DiskRequest::Kind kind)
 {
     FlushWait wait = { fLock, false, kIOReturnSuccess };
     IOStorageCompletion completion = { &wait, flushDone, NULL };
-    IOReturn status = submitRequest(DiskRequest::kFlush, NULL, 0, 0, &completion);
+    IOReturn status = submitRequest(kind, NULL, 0, 0, &completion);
 
     if (status != kIOReturnSuccess) {
         return status;
@@ -293,6 +296,20 @@ PDAppleNVMe::flushAndWait(void)
     }
     IOLockUnlock(fLock);
     return wait.status;
+}
+
+/* the file systems are closed by now; the SSD still has what they wrote last in its cache */
+IOReturn
+PDAppleNVMe::powerChange(void *target, void *, UInt32 message, IOService *, void *, vm_size_t)
+{
+    PDAppleNVMe *self = (PDAppleNVMe *)target;
+
+    if (self->fServing && message == kIOMessageSystemWillPowerOff) {
+        LOG("%s", self->flushAndWait(DiskRequest::kStop) == kIOReturnSuccess ? "stopped" : "did not stop cleanly");
+    } else if (self->fServing && self->fANS.anyWritable() && message == kIOMessageSystemWillRestart) {
+        self->flushAndWait();
+    }
+    return kIOReturnSuccess;
 }
 
 void
@@ -327,6 +344,9 @@ PDAppleNVMe::serve(DiskRequest *request)
     if (status == kIOReturnSuccess &&
         (request->kind == DiskRequest::kFlush || request->kind == DiskRequest::kWriteThrough) && !fANS.flush()) {
         LOG("flush failed");
+        status = kIOReturnIOError;
+    }
+    if (request->kind == DiskRequest::kStop && !fANS.stop()) {
         status = kIOReturnIOError;
     }
     OSSafeReleaseNULL(request->buffer);
@@ -415,6 +435,8 @@ PDAppleNVMe::run(void)
         LOG("the disk is not published");
         return;
     }
+    fServing = true;
+    registerPrioritySleepWakeInterest(&PDAppleNVMe::powerChange, this, NULL);
     LOG("disk published %s", fANS.anyWritable() ? "with one writable partition" : "read-only");
 
     for (;;) {

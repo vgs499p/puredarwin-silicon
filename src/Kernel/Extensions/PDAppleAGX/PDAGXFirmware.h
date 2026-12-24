@@ -1,7 +1,7 @@
 // Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
 /*
- * PDAGXFirmware - starts the M4 GPU's own processor. iBoot has loaded its firmware and built its
- * page tables; this checks those, starts it, and goes through the RTKit greeting up to its two
+ * PDAGXFirmware - starts the M4 GPU's own processor. iBoot has loaded its firmware and set
+ * aside its page tables, which it fills in itself; this starts it, checks those, and goes through the RTKit greeting up to its two
  * application endpoints. It then waits for its settings, which are not sent yet, so nothing renders.
  * Runs in the kernel and over a model: tools/j713/test_agxfw.cpp.
  */
@@ -53,7 +53,8 @@ private:
     bool inside(uint32_t region, uint64_t address, uint64_t size) const;
     bool isTable(uint64_t address) const;
     bool walk(uint64_t table, uint32_t level);
-    bool checkTables(void);
+    bool checkTables(const char *when);
+    void describeMemory(void);
     void prepare(void);
     bool waitFor(const bool *flag, uint32_t ms);
     void takeBuffer(uint8_t endpoint, uint64_t message);

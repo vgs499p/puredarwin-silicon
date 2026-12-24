@@ -50,12 +50,15 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <libkern/OSAtomic.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 
 #include "PDAppleMTPHID.h"
 #include "PDHIDEventQueue.h"
 #include "PDAppleSMC.h"
+#include "PDKeyboardLight.h"
 #include "../PDAppleSPITopcase/PDTopcaseTrackpad.h"
 
 #define LOG(fmt, ...) IOLog("PDAppleMTP: " fmt "\n", ##__VA_ARGS__)
@@ -266,6 +269,8 @@ class PDAppleMTP : public IOService
 
 public:
     virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+    UInt32 backlight(void) const { return fBacklight; }
+    void setBacklight(UInt32 percent);
 
 private:
     IOMemoryMap *fASCMap, *fDARTMap, *fDCConfigMap, *fDCDataMap;
@@ -274,6 +279,10 @@ private:
     PDKernelSMCBus fSMCBus;
     PDAppleSMC fSMC;
     bool    fSMCFree;
+    volatile UInt8 *fKbdPWM;
+    volatile UInt32 fBacklight;     /* percent */
+    PDKeyboardLightKeys fLightKeys;
+    bool    fLightsRefused;
 
     /* RTKit */
     UInt64  fEndpoints[4];
@@ -348,6 +357,9 @@ private:
     bool    holdTouchReset(void);
     void    startTrackpad(UInt8 index);
     void    releaseSMC(void);
+    void    startBacklight(void);
+    void    keyboardInput(MTPIface *iface, UInt8 *report, UInt32 length);
+    void    sendLights(UInt8 index);
     void    trackpadInput(MTPIface *iface, const UInt8 *report, UInt32 length);
     void    pump(void);
     bool    pumpUntil(bool *flag, UInt32 timeoutMs);
@@ -868,7 +880,7 @@ PDAppleMTP::dispatch(DCHdr *hdr, UInt8 *data, bool fromFifo)
         if (iface->touch) {
             trackpadInput(iface, payload, sub->length);
         } else {
-            iface->hid->input(payload, sub->length);
+            keyboardInput(iface, payload, sub->length);
         }
     }
 }
@@ -1254,6 +1266,116 @@ PDAppleMTP::startTrackpad(UInt8 index)
     }
 }
 
+/* ---- the keyboard's lights ------------------------------------------- */
+
+static PDAppleMTP *sBacklit;
+
+static int
+backlightSysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+    int value = (int)sBacklit->backlight();
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+
+    if (error != 0 || req->newptr == USER_ADDR_NULL) {
+        return error;
+    }
+    if (value < 0 || value > 100) {
+        return EINVAL;
+    }
+    sBacklit->setBacklight((UInt32)value);
+    return 0;
+}
+
+/* the name PDAppleSPITopcase uses on the Intel MacBooks. Whoever sits at the keyboard can press its keys, so
+ * any user may set it, which is what Settings does */
+SYSCTL_PROC(_machdep, OID_AUTO, keyboard_backlight, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, NULL, 0, backlightSysctl, "I",
+            "Keyboard backlight in percent");
+
+void
+PDAppleMTP::setBacklight(UInt32 percent)
+{
+    UInt32 on = PDKbdLightCycles(percent);
+
+    if (fKbdPWM == NULL) {
+        return;
+    }
+    /* the block takes both only with the write to its control register */
+    *(volatile UInt32 *)(fKbdPWM + kPDKbdPWMOnCycles) = on;
+    *(volatile UInt32 *)(fKbdPWM + kPDKbdPWMOffCycles) = kPDKbdPWMPeriod - on;
+    __asm__ volatile("dsb sy" ::: "memory");
+    *(volatile UInt32 *)(fKbdPWM + kPDKbdPWMControl) = percent != 0 ? kPDKbdPWMOn : 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    fBacklight = percent;
+}
+
+void
+PDAppleMTP::startBacklight(void)
+{
+    IOMemoryMap *pmgrMap = NULL, *pwmMap = NULL;        /* kept for good */
+    volatile UInt8 *pmgr = NULL, *pwm = NULL;
+    UInt32 percent = kPDKbdLightDefault;
+
+    if (PE_parse_boot_argn("pdkbdlight", &percent, sizeof(percent)) && percent > 100) {
+        LOG("pdkbdlight=%u; the keyboard's backlight is left alone", percent);
+        return;
+    }
+    if (!mapRegion(kPDKbdPMGRPhys, kPDKbdPMGRSize, &pmgrMap, &pmgr)) {
+        return;
+    }
+    /* reading a block without power would stop the Mac, so that comes first */
+    volatile UInt32 *power = (volatile UInt32 *)(pmgr + kPDKbdPWMPower);
+    UInt32 value = *power;
+
+    *power = (value & ~0x30fu) | 0xf;
+    for (int i = 0; i < 1000 && ((*power >> 4) & 0xf) != 0xf; i++) {
+        IODelay(10);
+    }
+    if (((*power >> 4) & 0xf) != 0xf) {
+        LOG("the keyboard's backlight has no power (0x%x)", *power);
+        return;
+    }
+    if (!mapRegion(kPDKbdPWMPhys, kPDKbdPWMSize, &pwmMap, &pwm)) {
+        return;
+    }
+    LOG("keyboard backlight was control 0x%x, %u on, %u off", *(volatile UInt32 *)(pwm + kPDKbdPWMControl),
+        *(volatile UInt32 *)(pwm + kPDKbdPWMOnCycles), *(volatile UInt32 *)(pwm + kPDKbdPWMOffCycles));
+    fKbdPWM = pwm;
+    setBacklight(percent);
+    sBacklit = this;
+    sysctl_register_oid(&sysctl__machdep_keyboard_backlight);
+}
+
+void
+PDAppleMTP::keyboardInput(MTPIface *iface, UInt8 *report, UInt32 length)
+{
+    int step = fLightKeys.filter(report, length);
+
+    if (step != 0 && fKbdPWM != NULL) {
+        int percent = (int)fBacklight + step;
+
+        setBacklight(percent < 0 ? 0 : percent > 100 ? 100 : (UInt32)percent);
+    }
+    iface->hid->input(report, length);
+}
+
+/* the lock keys' lights, from whoever keeps their state (PDHIDEventQueue) */
+void
+PDAppleMTP::sendLights(UInt8 index)
+{
+    UInt8 report[PDAppleMTPHID::kMaxOutput];
+    UInt32 length = fIfaces[index].hid->takeOutput(report);
+
+    if (length == 0 || fLightsRefused) {
+        return;
+    }
+    if (dcCmd(index, kReportOutput, kReqSetReport, report, length, NULL, 0) < 0) {
+        fLightsRefused = true;      /* each try holds the keyboard up for up to a second */
+        LOG("the keyboard does not take its lights");
+    }
+}
+
+/* ---- trackpad's touches ----------------------------------------------- */
+
 void
 PDAppleMTP::trackpadInput(MTPIface *iface, const UInt8 *report, UInt32 length)
 {
@@ -1286,15 +1408,12 @@ PDAppleMTP::trackpadInput(MTPIface *iface, const UInt8 *report, UInt32 length)
 
     UInt32 made = fTrackpad.convert(frame, kTopcasePrefix + kTouchHeader + kept * kTouchFinger, reports);
     for (UInt32 i = 0; i < made; i++) {
-        /* the text console shows no pointer, so the first events are the proof it works */
-        if (fTouchLogged < 12 || (reports[i][1] != fTouchButtons && fTouchLogged < 40)) {
+        /* the text console shows no pointer, so the first event is the proof it works */
+        if (fTouchLogged < 1) {
             fTouchLogged++;
             LOG("trackpad: %u finger(s), buttons 0x%x, move %d,%d, scroll %d", kept, reports[i][1],
                 (SInt16)(reports[i][2] | (reports[i][3] << 8)), (SInt16)(reports[i][4] | (reports[i][5] << 8)),
                 (SInt8)reports[i][6]);
-            if (fTouchLogged == 40) {
-                LOG("trackpad: still working, but no more touches will be logged");
-            }
         }
         fTouchButtons = reports[i][1];
         iface->hid->input(reports[i], sizeof(reports[i]));
@@ -1377,9 +1496,13 @@ PDAppleMTP::run(void)
             if (enableInterface(kbd) && startInterface(kbd)) {
                 publish(kbd, fIfaces[kbd].descriptor, fIfaces[kbd].descriptorLength);
                 PDHIDPublishKeyboardDevice();
+                startBacklight();
             } else {
                 fIfaces[kbd].published = true; /* don't retry forever */
             }
+        }
+        if (kbd > 0 && fIfaces[kbd].hid != NULL) {
+            sendLights((UInt8)kbd);
         }
         /* after the keyboard, so a bad upload cannot keep it from starting */
         if (touch > 0 && fIfaces[touch].initDone && !fIfaces[touch].published && kbd > 0 && fIfaces[kbd].published) {

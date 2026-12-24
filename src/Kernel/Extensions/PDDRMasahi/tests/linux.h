@@ -86,6 +86,8 @@ static inline struct dma_fence_chain *dma_fence_chain_alloc(void) { return kzall
 #define DRM_IOWR(nr, type) _IOWR('d', nr, type)
 #define DRM_IOCTL_NR(n) ((n) & 0xff)
 #define DRM_RENDER_ALLOW 1
+#define DRM_FORMAT_XRGB2101010 0x30335258
+#define DRM_FORMAT_XRGB8888 0x34325258
 #define DRIVER_GEM 1
 #define DRIVER_RENDER 2
 #define DRIVER_SYNCOBJ 4

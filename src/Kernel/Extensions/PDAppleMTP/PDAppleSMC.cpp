@@ -19,7 +19,7 @@ enum { kHello = 1, kHelloReply = 2, kStartEP = 5, kSetIOPPower = 6, kIOPPowerAck
 #define kPowerInit      0x220u
 
 #define kSMCEndpoint    0x20
-enum { kWriteKey = 0x11, kInitialize = 0x17, kNotification = 0x18, kReadWriteKey = 0x20 };
+enum { kReadKey = 0x10, kWriteKey = 0x11, kInitialize = 0x17, kNotification = 0x18, kReadWriteKey = 0x20 };
 #define kGPIOOutput     (1u << 24)
 
 #define TYPE(m)         (((m) >> 52) & 0xff)
@@ -132,22 +132,37 @@ PDAppleSMC::receive(uint8_t endpoint, uint64_t message)
 }
 
 bool
+PDAppleSMC::drain(void)
+{
+    bool any = false;
+
+    for (int n = 0; n < 64 && !fFailed && !(fBus->mbox32(kInControl) & kEmpty); n++) {
+        uint64_t message = fBus->mbox64(kIn0);
+
+        receive((uint8_t)fBus->mbox64(kIn1), message);
+        any = true;
+    }
+    return any;
+}
+
+bool
 PDAppleSMC::wait(const bool *flag, uint32_t ms)
 {
     for (uint32_t i = 0; i <= ms && !*flag && !fFailed; i++) {
-        bool any = false;
-
-        for (int n = 0; n < 64 && !(fBus->mbox32(kInControl) & kEmpty); n++) {
-            uint64_t message = fBus->mbox64(kIn0);
-
-            receive((uint8_t)fBus->mbox64(kIn1), message);
-            any = true;
-        }
-        if (!any) {
+        if (!drain()) {
             fBus->delayUS(1000);
         }
     }
     return *flag && !fFailed;
+}
+
+bool
+PDAppleSMC::pump(void)
+{
+    if (fOpen) {
+        drain();
+    }
+    return fOpen && !fFailed;
 }
 
 bool
@@ -187,7 +202,9 @@ PDAppleSMC::command(uint8_t type, uint32_t key, uint32_t size, uint32_t writeSiz
         return false;
     }
     if (((fReply >> 12) & 15) != fID || (fReply & 0xff) != 0) {
-        fBus->log("a key request was refused", fReply);
+        if (!fQuiet) {
+            fBus->log("a key request was refused", fReply);
+        }
         return false;
     }
     fReplyData = (uint32_t)(fReply >> 32);
@@ -215,6 +232,39 @@ PDAppleSMC::getGPIO(uint8_t number, bool *high)
         return false;
     }
     *high = fReplyData != 0;
+    return true;
+}
+
+bool
+PDAppleSMC::setPower(const char what[4])
+{
+    const uint32_t key = ((uint32_t)'M' << 24) | ((uint32_t)'B' << 16) | ((uint32_t)'S' << 8) | (uint32_t)'E';
+
+    if (!fReady) {
+        return false;
+    }
+    fBus->sramWrite32(fShared, ((uint32_t)(uint8_t)what[0] << 24) | ((uint32_t)(uint8_t)what[1] << 16) |
+        ((uint32_t)(uint8_t)what[2] << 8) | (uint8_t)what[3]);
+    return command(kWriteKey, key, 4, 0);
+}
+
+bool
+PDAppleSMC::readKey(const char key[4], uint32_t size, uint32_t *value)
+{
+    uint32_t code = ((uint32_t)(uint8_t)key[0] << 24) | ((uint32_t)(uint8_t)key[1] << 16) |
+        ((uint32_t)(uint8_t)key[2] << 8) | (uint8_t)key[3];
+
+    if (!fReady || size == 0 || size > 4) {
+        return false;
+    }
+    /* which keys there are differs between firmware versions, so a refusal is no news */
+    fQuiet = true;
+    bool ok = command(kReadKey, code, size, 0);
+    fQuiet = false;
+    if (!ok) {
+        return false;
+    }
+    *value = size == 4 ? fReplyData : fReplyData & ((1u << (size * 8)) - 1);
     return true;
 }
 

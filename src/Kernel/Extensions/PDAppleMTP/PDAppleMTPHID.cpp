@@ -59,6 +59,39 @@ PDAppleMTPHID::input(const UInt8 *report, UInt32 length)
     handleReport(fReport, kIOHIDReportTypeInput);
 }
 
+/* the lights of the lock keys. The MTP's own thread sends it, since only that one may talk to the MTP */
+IOReturn
+PDAppleMTPHID::setReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options)
+{
+    UInt8 bytes[kMaxOutput];
+    UInt32 length = report != NULL ? (UInt32)report->getLength() : 0;
+    UInt64 packed = length;
+
+    if (type != kIOHIDReportTypeOutput || length < 2 || length > kMaxOutput) {
+        return kIOReturnUnsupported;
+    }
+    if (report->readBytes(0, bytes, length) != length || bytes[0] != (options & 0xff)) {
+        return kIOReturnBadArgument;
+    }
+    for (UInt32 i = 0; i < length; i++) {
+        packed |= (UInt64)bytes[i] << (8 * (i + 1));
+    }
+    /* the newest state is the one that counts */
+    __atomic_store_n(&fOutput, packed, __ATOMIC_RELEASE);
+    return kIOReturnSuccess;
+}
+
+UInt32
+PDAppleMTPHID::takeOutput(UInt8 report[kMaxOutput])
+{
+    UInt64 packed = __atomic_exchange_n(&fOutput, 0, __ATOMIC_ACQUIRE);
+
+    for (UInt32 i = 0; i < kMaxOutput; i++) {
+        report[i] = (UInt8)(packed >> (8 * (i + 1)));
+    }
+    return (UInt32)(packed & 0xff);
+}
+
 IOReturn
 PDAppleMTPHID::newReportDescriptor(IOMemoryDescriptor **descriptor) const
 {

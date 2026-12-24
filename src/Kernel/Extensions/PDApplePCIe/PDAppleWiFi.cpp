@@ -107,7 +107,7 @@ void
 PDAppleWiFi::run(void)
 {
     bool wasUp = false;
-    UInt32 wait = 10, sinceFault = 0;
+    UInt32 wait = 10, sinceFault = 0, counted = 0;
 
     for (;;) {
         UInt32 error = 0;
@@ -133,6 +133,16 @@ PDAppleWiFi::run(void)
             LOG("link %s", up ? "up" : "down");
             setLinkStatus(up ? kIONetworkLinkValid | kIONetworkLinkActive : kIONetworkLinkValid, NULL);
             wasUp = up;
+            counted = 0;
+        }
+        /* twice after each join, whether an address could be had at all */
+        if (up && counted < 30000) {
+            UInt32 before = counted;
+
+            counted += wait;
+            if ((before < 5000 && counted >= 5000) || counted >= 30000) {
+                LOG("packets: %u sent, %u dropped, %u received", fRings->sentCount, fRings->droppedCount, fReceived);
+            }
         }
         if (m != NULL) {
             while (m != NULL) {

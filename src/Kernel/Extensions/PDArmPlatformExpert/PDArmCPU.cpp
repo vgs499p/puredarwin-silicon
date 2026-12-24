@@ -708,6 +708,7 @@ PDArmCPU::startForCPU(unsigned int cpu, uint32_t phys_id, bool boot)
 		PD_LOG("PD-CPU: ml_processor_register failed for cpu %u\n", cpu);
 		return false;
 	}
+	machProcessor = proc;
 	if (boot) {
 		return startCommon();
 	}

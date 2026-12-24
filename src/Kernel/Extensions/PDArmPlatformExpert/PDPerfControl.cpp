@@ -8,11 +8,15 @@
 #include <kern/kern_types.h>
 #include <arm/machine_routines.h>
 #include "PDPerfControl.h"
+#include "PDAppleWatchdog.h"
 
 static uint32_t sPCluster, sECluster;
+static bool sDefaultOnP;
 
 // interactive and user-initiated work (realtime and above-UI with it) prefers the P cluster, default,
-// utility and background work the E cluster. the edges still spill either way under load
+// utility and background work the E cluster. the edges still spill either way under load.
+// on the M4 MacBook Air default work, which is what a desktop's programs run at, and the kernel's
+// own threads prefer P too: its E cores are several times slower
 static void
 pd_perfcontrol_tg_init(thread_group_data_t data)
 {
@@ -25,6 +29,10 @@ pd_perfcontrol_tg_init(thread_group_data_t data)
 	overrides[PERFCONTROL_CLASS_UI] = sPCluster;
 	overrides[PERFCONTROL_CLASS_ABOVEUI] = sPCluster;
 	overrides[PERFCONTROL_CLASS_USER_INITIATED] = sPCluster;
+	if (sDefaultOnP) {
+		overrides[PERFCONTROL_CLASS_NONUI] = sPCluster;
+		overrides[PERFCONTROL_CLASS_KERNEL] = sPCluster;
+	}
 	sched_perfcontrol_thread_group_preferred_clusters_set(data->thread_group_data, sECluster, overrides, 0);
 }
 
@@ -54,6 +62,7 @@ pd_perfcontrol_start(void)
 	}
 	if (!haveP || !haveE)
 		return;
+	sDefaultOnP = PDAppleWatchdog_isOnlyReset();	// true on that Mac alone
 
 	// work moves and is stolen both ways: up to P whenever P is lighter, down to E only past a margin.
 	// the matrix is by pset id: xnu makes one pset per cluster in topology order, so pset ids are cluster ids
@@ -83,6 +92,6 @@ pd_perfcontrol_start(void)
 	callbacks.thread_group_deinit = pd_perfcontrol_tg_deinit;
 	// registering replays thread_group_init for every group that already exists
 	sched_perfcontrol_register_callbacks(&callbacks, 0);
-	IOLog("PDPerfControl: E cluster %u, P cluster %u: interactive and initiated work prefers P, the rest E\n",
-	    sECluster, sPCluster);
+	IOLog("PDPerfControl: E cluster %u, P cluster %u: interactive%s and initiated work prefers P, the rest E\n",
+	    sECluster, sPCluster, sDefaultOnP ? ", default" : "");
 }

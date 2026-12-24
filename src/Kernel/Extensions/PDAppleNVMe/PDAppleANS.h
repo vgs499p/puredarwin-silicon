@@ -66,6 +66,8 @@ public:
     /* one Write command, from buffer(), under the same limits as read() */
     bool write(uint64_t block, uint32_t blocks);
     bool flush(void);
+    /* before the power goes: what is in the cache is written, then the controller stops for good */
+    bool stop(void);
     volatile uint8_t *buffer(void) { return fData.va; }
 
     /* answers the firmware's log messages; call it now and then */

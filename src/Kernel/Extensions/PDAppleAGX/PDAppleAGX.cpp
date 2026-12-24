@@ -6,7 +6,9 @@
  *   pdgpu=3  then also add memory to its address space, and let an add-on give it its settings
  *   pdgpu=4  then also run two small jobs, and let graphics drivers use it (PDAGXGPU.h)
  *   pdgpu=5  then, before it lets them, also run two drawings of nothing
- * The loader puts its device tree in /chosen as pd-fdt.
+ * The loader puts its device tree in /chosen as pd-fdt. A step that goes wrong can take the Mac
+ * down, so each is announced and given time to reach the log on the disk (pd-dmesg-save writes
+ * every two seconds); pdgpuwait=N starts N seconds after boot instead of 40.
  */
 #include "PDAGXClient.h"
 
@@ -240,6 +242,7 @@ private:
     PDAGXGPU fGPU;
     volatile bool fOffered;
 
+    void announce(const char *step);
     bool settle(const PDAGXAddOn *addOn);
     int patiently(int (PDAGXClient::*what)(uint32_t, uint64_t), uint32_t queue, uint64_t job, UInt32 milliseconds);
     static void gpuDescribe(void *, PDAGXDescription *);
@@ -302,12 +305,32 @@ PDAppleAGX::run(void)
     }
     setProperty("gpu-id", fIdentity.version, 32);
     setProperty("gpu-core-mask", fIdentity.coreMask, 32);
+    /* what About, Settings and fastfetch show, under macOS's names */
+    setProperty("model", "Apple M4");
+    setProperty("gpu-core-count", (UInt64)__builtin_popcount(fIdentity.coreMask), 32);
     LOG("identified; %s", handoff ? "the handoff is complete" :
         "without a complete handoff its firmware cannot be started");
-    if (fMode < 2 || !handoff || !fMemory.map(&fHandoff) || !fFirmware.start(&fBus, &fMemory, &fHandoff)) {
+    if (fMode < 2 || !handoff) {
         return;
     }
+    UInt32 after = 40;
+    clock_sec_t now;
+    clock_usec_t us;
+
+    PE_parse_boot_argn("pdgpuwait", &after, sizeof(after));
+    for (clock_get_system_microtime(&now, &us); now < after && after <= 600; clock_get_system_microtime(&now, &us)) {
+        IOSleep(500);
+    }
+    announce("starting its firmware");
+    if (!fMemory.map(&fHandoff) || !fFirmware.start(&fBus, &fMemory, &fHandoff)) {
+        LOG("its firmware did not start");
+        return;
+    }
+    LOG("its firmware runs");
     setProperty("firmware-running", true);
+    if (fMode >= 3) {
+        announce("adding memory");
+    }
     if (fMode >= 3 && (!fSpace.open(&fBus, &fMemory, &fHandoff) || !fSpace.check())) {
         LOG("the GPU's memory is not usable");
         fMode = 2;
@@ -338,6 +361,19 @@ PDAppleAGX::run(void)
     setProperty("firmware-running", false);
 }
 
+/* says what comes next and waits until that is on the disk, still answering the firmware */
+void
+PDAppleAGX::announce(const char *step)
+{
+    LOG("next: %s", step);
+    for (UInt32 ms = 0; ms < 5000; ms += 20) {
+        if (fFirmware.running()) {
+            fFirmware.poll();
+        }
+        IOSleep(20);
+    }
+}
+
 /* lets the add-on do its part. Returns whether graphics drivers may use the GPU */
 bool
 PDAppleAGX::settle(const PDAGXAddOn *addOn)
@@ -354,6 +390,7 @@ PDAppleAGX::settle(const PDAGXAddOn *addOn)
     fRunner.identity = &fIdentity;
     fRunner.offer(&fServices, fStates, random());
 
+    announce("giving the firmware its settings");
     int result = addOn->start(&fServices);
 
     setProperty("add-on-result", (UInt64)(SInt64)result, 32);
@@ -361,6 +398,7 @@ PDAppleAGX::settle(const PDAGXAddOn *addOn)
     if (result != 0 || fMode < 4) {
         return false;
     }
+    announce(fMode >= 5 ? "running the test jobs and drawings" : "running the test jobs");
     void *queue = IOMallocZero(addOn->queueBytes);
 
     result = queue != NULL ? addOn->test(&fServices, queue, fMode >= 5) : -1;

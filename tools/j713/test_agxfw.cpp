@@ -24,7 +24,7 @@ struct Model : AGXBus, AGXMemory {
     std::deque<std::pair<uint8_t, uint64_t>> out;
     uint32_t control = 0, power0 = 0, power1 = 0, gate = 0, version = 12, applications = 3;
     uint64_t pending = 0;
-    bool published = false, mute = false, noAck = false, badBuffer = false, crash = false, stuck = false, power = false;
+    bool published = false, mute = false, noAck = false, badBuffer = false, crash = false, connect = false, badTable = false, stuck = false, power = false;
     int hello = 0, started = 0, app = 0, echoes = 0, writes = 0;
     std::string text;
 
@@ -42,6 +42,12 @@ struct Model : AGXBus, AGXMemory {
         ram[kHand + 0x18] = 0x1122334455667788;
         put(kFW + 0x2000 + 8, "agx"); put(kFW + 0x2000 + 32, "hello from the model\n");
     }
+    void tables(uint64_t type)
+    {
+        ram[kPT] = (kPT + 0x4000) | 3; ram[kPT + 16] = kL2T | 3; ram[kPT + 0x4000] = (kPT + 0x8000) | type;
+        for (int i = 0; i < 5; i++) ram[kPT + 0x8000 + i * 8] = (kFW + i * 0x4000) | 0x443;
+    }
+    void empty(void) { for (auto &r : ram) if (r.first >= kPT && r.first < kHand) r.second = 0; }
     void put(uint64_t at, const char *s) { for (size_t i = 0; i <= strlen(s); i++) ram[(at + i) & ~7ull] |= (uint64_t)(uint8_t)s[i] << (((at + i) & 7) * 8); }
 
     /* memory */
@@ -89,6 +95,7 @@ struct Model : AGXBus, AGXMemory {
         for (int i = 0; i < 128; i++) CHECK(ram[kTTB + i * 8] == 0);
         control = v;
         if (mute) return;
+        if (connect) tables(badTable ? 1 : 3);
         out.push_back({ 1, 1ull << 52 | 4ull << 44 | (badBuffer ? 0x1000 : kFW + 0x8000) });     /* the early crash log */
         out.push_back({ 0, 1ull << 52 | version << 16 | 11 });
     }
@@ -159,7 +166,10 @@ int main(void)
     { Model m; m.control = 16; CHECK(!m.start() && m.writes == 0); }
     { Model m; m.h.compat[1] = 5; CHECK(!m.start() && m.writes == 0); }
     { Model m; m.ram[kPT + 0x4000] = (kPT + 0x8000) | 1; CHECK(!m.start() && m.writes == 0 && !m.control); }
-    { Model m; m.ram[kPT] = 0; m.ram[kPT + 16] = 0; CHECK(!m.start() && !m.control); }
+    /* as on the M4: nothing there until the firmware connects its tables */
+    { Model m; m.empty(); m.connect = true; CHECK(m.start() && m.said("before the start: 1 tables, 0 pages") && m.said("now that it runs: 4 tables, 5 pages")); }
+    { Model m; m.empty(); CHECK(m.start() && m.said("now that it runs: 1 tables")); }
+    { Model m; m.empty(); m.connect = true; m.badTable = true; CHECK(!m.start() && m.control); }
     { Model m; for (int i = 0; i < 64; i++) m.ram[kPT + i * 8] = (kPT + 0x4000) | 3; CHECK(!m.start() && m.said("loop") && !m.control); }
     { Model m; m.mute = true; CHECK(!m.start() && m.said("did not start")); }
     { Model m; m.noAck = true; CHECK(!m.start()); }

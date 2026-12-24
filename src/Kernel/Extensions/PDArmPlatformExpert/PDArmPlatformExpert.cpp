@@ -15,7 +15,9 @@
 #include "PDSun50iWatchdog.h"
 #include "PDTegraWatchdog.h"
 #include "PDAppleWatchdog.h"
+#include "../PDAppleMTP/PDApplePMUBus.h"
 #include "PDPerfControl.h"
+#include "PDAppleCPUSpeed.h"
 #include "PDQcomEPSS.h"
 #include "PDSun60iDVFS.h"
 #include "PDSun60iSDIO.h"
@@ -30,7 +32,8 @@ private:
 	IOMemoryMap *fRTCMap;
 	volatile uint32_t *fRTC;
 	thread_call_t fRTCPublish;
-	// pdtime=SECONDS on boards without an rtc driver: the calendar at boot, counted on from uptime
+	// the calendar at boot, counted on from uptime: from the M4 MacBook Air's power chip, or pdtime=SECONDS
+	// on boards without an rtc driver
 	long fBootSecs;
 
 public:
@@ -52,6 +55,7 @@ protected:
 	virtual const char *platformModelName(void);
 	void publishBcm283xFramebuffer(void);
 	void startQemuRTC(void);
+	void readAppleClock(void);
 	static void publishRTC(thread_call_param_t self, thread_call_param_t);
 	void publishSocNubs(void);
 	void publishBusNubs(IORegistryEntry *bus);
@@ -70,7 +74,7 @@ pdArmHaltRestart(unsigned int type)
 	if (PE_parse_boot_argn("pdhaltlog", &log, sizeof(log)) && log != 0)
 		IOLog("pdhaltlog: psci handler, type %u\n", type);
 	if (type == kPEHaltCPU && PDAppleWatchdog_isOnlyReset()) {
-		// turning the power off takes the SMC, which has no driver yet
+		// PDAppleSMCBattery turns the power off before it gets here, where it has the SMC
 		printf("PureDarwin has shut down. Hold the power button until the screen goes dark.\n");
 		return -1;
 	}
@@ -115,6 +119,10 @@ PDArmPlatformExpert::start(IOService *provider)
 
 	if (!initPlatformInterrupts()) return false;
 
+	enum { kMaxCpus = 16 };
+	IOCPU *cpus[kMaxCpus] = { };
+	unsigned int cpuCount = 0;
+
 	// One IOCPU per processor in xnu's topology.
 	// The boot CPU finishes its setup here, the others wait for PE_cpu_start() to power them on
 	{
@@ -122,6 +130,7 @@ PDArmPlatformExpert::start(IOService *provider)
 		unsigned int ncpu = (topo != NULL) ? topo->num_cpus : 1;
 
 		PDArmCPU::setCPUCount(ncpu);
+		cpuCount = ncpu < kMaxCpus ? ncpu : kMaxCpus;
 
 		for (unsigned int i = 0; i < ncpu; i++) {
 			PDArmCPU *cpu = new PDArmCPU;
@@ -133,6 +142,7 @@ PDArmPlatformExpert::start(IOService *provider)
 			cpu->attach(this);
 			if (!cpu->startForCPU(i, phys_id, i == 0)) return false;
 			if (i == 0) bootCPU = cpu;
+			if (i < kMaxCpus) cpus[i] = cpu;
 		}
 		IOLog("PDArmPlatformExpert: %u processor(s)\n", ncpu);
 	}
@@ -145,6 +155,7 @@ PDArmPlatformExpert::start(IOService *provider)
 
 #if defined(__arm64__)
 	pd_perfcontrol_start();
+	PDAppleCPUSpeed_start(cpus, cpuCount);
 	PDSun60iDVFS_start();
 	PDQcomEPSS_start();
 	PE_halt_restart = pdArmHaltRestart;
@@ -263,6 +274,10 @@ PDArmPlatformExpert::startQemuRTC(void)
 		bool have_time = PE_parse_boot_argn("pdtime", &fBootSecs, sizeof(fBootSecs)) && fBootSecs > 0;
 		if (have_time)
 			IOLog("PDArmPlatformExpert: calendar from pdtime %ld\n", fBootSecs);
+#if defined(__arm64__)
+		else if (PDAppleWatchdog_isOnlyReset())
+			readAppleClock();
+#endif
 		// no RTC driver for anything but qemu's pl031, so IORTC is published at once and
 		// IOKitInitializeTime does not wait 30 s for it. The calendar comes from pdtime or starts at 1970
 		publishResource("IORTC", this);
@@ -293,6 +308,28 @@ PDArmPlatformExpert::startQemuRTC(void)
 		clock_interval_to_deadline(10, kSecondScale, &deadline);
 		thread_call_enter_delayed(fRTCPublish, deadline);
 	}
+}
+
+// the clock macOS keeps on this Mac, read once: the timebase counts on from there. pdclock=0 leaves it out
+void
+PDArmPlatformExpert::readAppleClock(void)
+{
+#if defined(__arm64__)
+	uint32_t enable = 1;
+	uint64_t seconds = 0, ns;
+	PDPMUHardwareBus bus;
+	PDApplePMU pmu(&bus);
+
+	if (PE_parse_boot_argn("pdclock", &enable, sizeof(enable)) && enable == 0)
+		return;
+	if (!bus.map() || !pmu.readClock(&seconds)) {
+		IOLog("PDArmPlatformExpert: the power chip gives no time (0x%llx)\n", seconds);
+		return;
+	}
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	fBootSecs = (long)(seconds - ns / NSEC_PER_SEC);
+	IOLog("PDArmPlatformExpert: calendar from the power chip, %llu\n", seconds);
+#endif
 }
 
 void

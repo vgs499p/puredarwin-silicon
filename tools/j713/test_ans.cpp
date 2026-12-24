@@ -33,6 +33,8 @@ struct Model : ANSBus {
     bool cqMade = false, sqMade = false, quiet = false;
     /* faults */
     bool noHello = false, neverReady = false, crashOnRead = false, loseRead = false, badStatus = false;
+    bool neverStops = false;
+    int stopIn = 3;
     uint8_t mdts = 0;
     /* blocks that hold real data; the rest read as a pattern */
     std::map<uint64_t, std::vector<uint8_t>> disk;
@@ -67,7 +69,7 @@ struct Model : ANSBus {
         }
         if (r == kNVMe) {
             if (o == 0x1300) return (cpu & 16) && mailDone ? 0xde71ce55 : 0;
-            if (o == 0x1c) return (nvme[0x14] & 1) && !neverReady ? 1 : 0;
+            if (o == 0x1c) return ((nvme[0x14] & 1) && !neverReady ? 1 : 0) | (nvme[0x14] & (1 << 14) ? (neverStops || stopIn-- > 0 ? 1 << 2 : 2 << 2) : 0);
             if (o == 0x28120) return 0;
         }
         printf("FAILED: read of region %d offset 0x%x\n", r, o);
@@ -334,6 +336,20 @@ static void refuses(const char *what, void (*damage)(Model &, std::vector<Part> 
     CHECK(!a.write(520001, 1) && m.writes == 0 && !a.dead() && a.read(700000, 1));
 }
 
+static void stopping(void)
+{
+    for (int i = 0; i < 3; i++) {
+        Model m; firmwareEntries(m); m.quiet = true; PDAppleANS a;
+        format(m, layout());
+        m.rootFirst = 520001; m.rootLast = 600000;
+        CHECK(a.start(&m) && (i == 1 || a.allowWrites(kRoot)));
+        m.neverStops = i == 2;
+        CHECK(a.stop() == (i != 2) && m.flushes == (i != 1) && (m.nvme[0x14] & 0xc001) == 0x4001);
+        CHECK(a.dead() && !a.read(1, 1) && !a.write(520001, 1) && !a.stop());
+    }
+    puts("stopping before the power goes: ok");
+}
+
 static void writing(void)
 {
     Model m; firmwareEntries(m); m.quiet = true; PDAppleANS a;
@@ -472,6 +488,7 @@ static void realDisk(void)
 int main(void)
 {
     writing();
+    stopping();
     hiding();
     realDisk();
     {

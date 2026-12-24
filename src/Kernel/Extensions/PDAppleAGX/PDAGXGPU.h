@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #define kPDAGXGPUFunction       "pd-agx-gpu"
-#define kPDAGXGPUVersion        2u
+#define kPDAGXGPUVersion        3u
 
 enum {
     kPDAGXDone = 0,
@@ -38,6 +38,7 @@ struct PDAGXDescription {
     uint64_t programBase;       /* shaders are the 4 GB from here on, in every program */
     uint32_t queueJobs;         /* how many jobs a queue holds */
     uint32_t attachments;       /* how many a job may have */
+    uint32_t softFaults;        /* 1: shaders read 0 where nothing is mapped, and what they write there is lost */
 };
 
 struct PDAGXGPU {

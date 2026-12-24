@@ -9,6 +9,8 @@ target_sources(PDApplePCIe.kext PRIVATE PDApplePCIe.cpp PDAPCIePort.cpp PDBCMChi
 target_include_directories(PDApplePCIe.kext PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../IO80211Family
     ${CMAKE_CURRENT_BINARY_DIR}/../IO80211Family/shim-include)
+# the network family is built with it: without, IONetworkController's vtable here has other slots
+target_compile_definitions(PDApplePCIe.kext PRIVATE __PRIVATE_SPI__)
 add_dependencies(PDApplePCIe.kext IO80211Family.kext)
 target_link_libraries(PDApplePCIe.kext PRIVATE xnu_kernel_private_headers)
 

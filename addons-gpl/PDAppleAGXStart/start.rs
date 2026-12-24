@@ -434,7 +434,13 @@ impl Gpu<'_> {
                 RxReport::TvbGrowth(request) => crate::render::grow(self, &request)?,
                 RxReport::TvbOutOfMemory(report) => crate::render::overflowed(self, &report)?,
                 other => {
+                    let mut words = [0u32; layout::RX_REPORT_ENTRY_SIZE / 4];
+
+                    for (word, bytes) in words.iter_mut().zip(raw.chunks_exact(4)) {
+                        *word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                    }
                     self.say(format_args!("unexpected report: {:x?}", other));
+                    self.say(format_args!("  all of it: {:x?}", words));
                     return Err(Failed(self.step));
                 }
             }

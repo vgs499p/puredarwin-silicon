@@ -62,6 +62,7 @@ private:
     PDWiFiNetwork fNetworks[kMaxNetworks], fJoined;
     uint32_t fNetworkCount, fScanVersion, fJoinVersion, fScanTime;
     bool fPower, fScanning, fWithKey, fAssociated, fKeyed;
+    bool fScanShapeShown, fScanRefusalShown;    /* each is logged once */
     State fState;
 
     bool check(const char *what, int result);

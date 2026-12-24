@@ -691,38 +691,66 @@ fn test(gpu: &mut Gpu<'_>, queue: &mut Queue, draw: bool) -> Result {
     const STREAM: u64 = 0x10_1000_0000;
     const EMPTY: u64 = 0x40;
     const DRAWING: u64 = 0x80;
-    /// In the 4 GB that programs run from. Gravity runs this same little program on the M5.
-    const LAUNCH: u64 = layout::USC_EXEC_BASE + 0x1_0000;
-    const CODE: u64 = LAUNCH + 0x400;
+    /// The start of the 4 GB that programs run from, laid out as Mesa does on the M4: a table, the program
+    /// that ends at once after its own small one, then what starts it. The M5's form of this hangs an M4.
+    const CODE_PAGE: u64 = layout::USC_EXEC_BASE;
+    const BLOCK: usize = 0x340;
+    const CODE: usize = BLOCK + 0x80;
+    const LAUNCH: u64 = CODE_PAGE + 0x1000;
+    /// Mesa's agx_apple9_launch_build() for one buffer at 0: six constants, no thread memory, where the
+    /// program is, an empty frame, the four argument words, and the end.
+    const START: [u8; 96] = [
+        0x2c, 0x80, 0x02, 0, 0, 0, 0, 0, 0x3c, 0x80, 0x02, 0, 0, 0, 0, 0,
+        0x2c, 0x80, 0x42, 0, 0, 0, 0, 0, 0x3c, 0x80, 0x42, 0, 0, 0, 0, 0,
+        0x4c, 0x80, 0x42, 0, 0, 0, 0, 0, 0x5c, 0x80, 0x42, 0, 0, 0, 0, 0,
+        0x77, 0, 0x2a, 0x41, 0, 0, 0, 0, 0x77, 0x01, ENTRY as u8, (ENTRY >> 8) as u8, (ENTRY >> 16) as u8, 0, 0, 0x02,
+        0x80, 0, 0xf7, 0, 0x2a, 0, 0, 0, 0, 0, 0, 0, 0x0b, 0x24, 0x09, 0x04,
+        0x1b, 0x26, 0x09, 0x04, 0x2b, 0x28, 0x09, 0x04, 0x3b, 0x2a, 0x09, 0x04, 0x0e, 0, 0, 0,
+    ];
+    const ENTRY: u32 = 2 * CODE as u32 + 0x2a;
 
-    let packets: [u32; 14] = [
-        0, 0x0100_0000, (LAUNCH >> 6) as u32, 0x4000_0000 | (LAUNCH >> 40) as u32,
-        1, 1, 1, 32, 1, 1,
-        0x6000_0160, 0x600f_ffff, 0x4000_0000, 0,
+    let packets: [u32; 13] = [
+        0x0088_0000, 0x0100_0040, (LAUNCH >> 6) as u32, 0x4000_0000 | (LAUNCH >> 40) as u32,
+        1, 1, 1, 1, 1, 1,
+        0x600f_ffff, 0x4000_0000, 0,
     ];
     let mut stream = [0u8; 0xa0];
-    let mut program = [0u8; 0x404];
+    let mut program = [0u8; 0x400];
     for (i, word) in packets.into_iter().enumerate() {
         put_u32(&mut stream, i * 4, word);
     }
     put_u32(&mut stream, EMPTY as usize, 0x4000_0000);
     put_u32(&mut stream, DRAWING as usize, 0xc000_0000);
-    program[..8].copy_from_slice(&[7, 0, 0, 0x0c, 0, 0, 0, 0]);
-    program[8..12].copy_from_slice(&[CODE as u8 | 7, (CODE >> 8) as u8, 0x40, 0x0e]);
-    program[14..18].copy_from_slice(&((CODE >> 16) as u32).to_le_bytes());
-    program[18] = 0x0e;
-    program[0x400] = 0x0e;
+    put_u32(&mut program, 0, BLOCK as u32);
+    for at in (0x40..BLOCK).step_by(2) {
+        program[at] = 6;
+    }
+    for table in [0x100, 0x200] {
+        for i in 0..10 {
+            program[table + i * 16..][..16].copy_from_slice(&[0x0f, 0, 0x54, (10 - i as u8) * 16, 0, 0, 0, 0, 0, 0, 6, 0, 6, 0, 6, 0]);
+        }
+        for i in 10..12 {
+            program[table + i * 16..][..16].copy_from_slice(&[0xf7, 3, 0xaa, 0, 0x8f, 2, 0x54, 1, 6, 0, 6, 0, 6, 0, 6, 0]);
+        }
+    }
+    put_u32(&mut program, BLOCK, 0xc0);
+    put_u32(&mut program, BLOCK + 0x40, 0x0e);
+    for at in (BLOCK + 0x44..CODE).step_by(2) {
+        program[at] = 6;
+    }
+    put_u32(&mut program, CODE, 0x0e);
 
     let space = FIRST_PROGRAM;
-    let own = [(space, STREAM, PAGE, GPU), (space, LAUNCH, PAGE, GPU_READ_ONLY)];
+    let own = [(space, STREAM, PAGE, GPU), (space, CODE_PAGE, PAGE, GPU_READ_ONLY)];
     gpu.step = 60;
     back_all(gpu, own.into_iter())?;
     gpu.write_in(space, STREAM, &stream)?;
-    gpu.write_in(space, LAUNCH, &program)?;
+    gpu.write_in(space, CODE_PAGE, &program)?;
+    gpu.write_in(space, LAUNCH, &START)?;
     open_program(gpu, space, KERNEL)?;
     *queue = Queue { space, kernel: KERNEL, ..Queue::new() };
     queue.open(gpu)?;
-    for (name, start, end) in [("an empty job", STREAM + EMPTY, STREAM + EMPTY + 8), ("a program", STREAM, STREAM + 56)] {
+    for (name, start, end) in [("an empty job", STREAM + EMPTY, STREAM + EMPTY + 8), ("a program", STREAM, STREAM + 52)] {
         let cmd = drm_asahi_cmd_compute { cdm_ctrl_stream_base: start, cdm_ctrl_stream_end: end, ..Default::default() };
         queue.compute(gpu, &cmd, &[], [0; 2])?;
         queue.finish(gpu).inspect_err(|_| gpu.say(format_args!("{} did not finish", name)))?;
@@ -731,7 +759,9 @@ fn test(gpu: &mut Gpu<'_>, queue: &mut Queue, draw: bool) -> Result {
     if draw {
         let cmd = drm_asahi_cmd_render {
             vdm_ctrl_stream_base: STREAM + DRAWING, width_px: 64, height_px: 64, layers: 1, samples: 1, sample_size_B: 4,
-            utile_width_px: 32, utile_height_px: 32, ..Default::default()
+            utile_width_px: 32, utile_height_px: 32,
+            /* what Mesa always sets: how points are clipped, one sample in the middle, and the size less one */
+            ppp_ctrl: 0x202, ppp_multisamplectl: 0x88, isp_zls_pixels: 63 << 15 | 63, ..Default::default()
         };
         let before = drm_asahi_cmd_compute {
             cdm_ctrl_stream_base: STREAM + EMPTY, cdm_ctrl_stream_end: STREAM + EMPTY + 8, ..Default::default()

@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include "asahi_drm.h"
+#include "../../src/Kernel/Extensions/PDDRMasahi/include/uapi/drm/pd_asahi_drm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -161,13 +162,14 @@ struct Model : AGXBus, AGXMemory {
             if (w >> 29 == 3) { at += 4; continue; }                                        /* a barrier */
             if (w >> 29 == 2) { CHECK(at + 8 == end); return; }                             /* the end */
             if (w >> 29 == 1) { at = (uint64_t)(w & 0x3ff) << 32 | gpu(context, at + 4); continue; }    /* a jump */
-            CHECK(w == 0);
+            CHECK(w == 0x00880000 && gpu(context, at + 4) == 0x01000040);                   /* the M4's form, not the M5's */
             uint64_t launch = (uint64_t)gpu(context, at + 8) << 6 | (uint64_t)(gpu(context, at + 12) & 0xff) << 40;
-            for (int k = 0; k < 3; k++) CHECK(gpu(context, at + 16 + k * 4) == 1);
-            CHECK(gpu(context, launch, true) == 0x0c000007);
-            uint32_t a = gpu(context, launch + 8, true), b = gpu(context, launch + 12, true), c = gpu(context, launch + 16, true);
-            uint64_t code = (a & 0xfff8) | (uint64_t)(b >> 16 | c << 16) << 16;
-            CHECK(gpu(context, code, true) == 0x0e);
+            for (int k = 0; k < 6; k++) CHECK(gpu(context, at + 16 + k * 4) == 1);
+            CHECK(gpu(context, launch + 0x30, true) == 0x412a0077 && gpu(context, launch + 0x5c, true) == 0x0e);
+            uint32_t a = gpu(context, launch + 0x38, true), b = gpu(context, launch + 0x3c, true);
+            CHECK((a & 0xffff) == 0x177 && b >> 8 == 0x020000 && gpu(context, launch + 0x40, true) == 0x00f70080);
+            uint64_t entry = a >> 16 | (b & 0xff) << 16;
+            CHECK(entry > 0x2a && gpu(context, (launch & ~0xffffffffull) + (entry - 0x2a) / 2, true) == 0x0e);
             launches++; at += 40;
         }
     }
@@ -801,6 +803,26 @@ static void stamps(Mesa &b, Model &m, uint32_t q, drm_asahi_cmd_render draw, drm
     /* and the first is still there when the file closes */
 }
 
+/* the display's memory as a buffer: never cleared, never freed, and there for as long as something is bound to it */
+static void screen(Mesa &a, uint32_t vm)
+{
+    drm_pd_asahi_screen s = {}; const long live = fake_live; void (*release)(void *); void *arg; unsigned wimg;
+    fake_screen = { -EPERM, 0x10e00000000, 2560, 1664, 10240, 1 }; CHECK(a.call(DRM_IOCTL_PD_ASAHI_SCREEN, s) == -EPERM);
+    fake_screen.error = 0;
+    fake_screen.phys += 0x1000; CHECK(a.call(DRM_IOCTL_PD_ASAHI_SCREEN, s) == -ENODEV); fake_screen.phys -= 0x1000;
+    fake_screen.height = 1663; CHECK(a.call(DRM_IOCTL_PD_ASAHI_SCREEN, s) == -ENODEV); fake_screen.height = 1664;
+    fake_screen.pitch = 8192; CHECK(a.call(DRM_IOCTL_PD_ASAHI_SCREEN, s) == -ENODEV); fake_screen.pitch = 10240;
+    for (int k = 1; ; k++) { fake_fail = k; int e = a.call(DRM_IOCTL_PD_ASAHI_SCREEN, s); bool all = fake_fail > 0; fake_fail = 0; if (all) { CHECK(!e && k > 3); break; } CHECK(e == -ENOMEM && fake_live == live); }
+    CHECK(s.handle && s.width == 2560 && s.height == 1664 && s.pitch == 10240 && s.fourcc == 0x30335258);
+    drm_asahi_gem_mmap_offset where = {}; where.handle = s.handle; std::vector<uint32_t> page(1040);
+    CHECK(!a.call(DRM_IOCTL_ASAHI_GEM_MMAP_OFFSET, where) && !fake_mmap(a.file, where.offset, 1040 * 0x4000, page.data(), &wimg, &release, &arg) && wimg == 6);
+    release(arg);
+    for (uint32_t i = 0; i < 1040; i++) CHECK(page[i] == (0x10e00000000 >> 14) + i);
+    CHECK(a.bind(vm, 0x40000000, 1041 * 0x4000, s.handle, 0, 6) == -EINVAL && !a.bind(vm, 0x40000000, 1040 * 0x4000, s.handle, 0, 6));
+    CHECK(!fake_gem_close(a.file, s.handle) && fake_live > live && !a.bind(vm, 0x40000000, 1040 * 0x4000, 0, 0, 1));
+    fake_screen.deep = 0; CHECK(!a.call(DRM_IOCTL_PD_ASAHI_SCREEN, s) && s.fourcc == 0x34325258 && !fake_gem_close(a.file, s.handle));
+}
+
 static void mesa(Model &m, const std::string &how)
 {
     Rig g(m); CHECK(g.start(m) == 0);
@@ -829,7 +851,7 @@ static void mesa(Model &m, const std::string &how)
     Mesa a = { c, fake_open() }, b = { c, fake_open() };
     drm_asahi_params_global p; memset(&p, 0x11, sizeof(p));
     drm_asahi_get_params ask = { 0, 0, (uintptr_t)&p, 12 };
-    CHECK(!a.call(DRM_IOCTL_ASAHI_GET_PARAMS, ask) && p.features == 0 && p.gpu_generation == 16 && p.gpu_variant == 0x11111111);
+    CHECK(!a.call(DRM_IOCTL_ASAHI_GET_PARAMS, ask) && p.features == (1ull | 1ull << 30) && p.gpu_generation == 16 && p.gpu_variant == 0x11111111);
     ask.size = 100000; CHECK(!a.call(DRM_IOCTL_ASAHI_GET_PARAMS, ask) && p.gpu_variant == 'G' && p.chip_id == 0x8132 && p.core_masks[0] == 0x3ff && p.vm_end == 0x3ffffff8000 && p.max_frequency_khz == 1418000);
     ask.pointer = 0; CHECK(a.call(DRM_IOCTL_ASAHI_GET_PARAMS, ask) == -EFAULT); ask.param_group = 1; CHECK(a.call(DRM_IOCTL_ASAHI_GET_PARAMS, ask) == -EINVAL);
     drm_asahi_get_time t1 = {}, t2 = {}; CHECK(!a.call(DRM_IOCTL_ASAHI_GET_TIME, t1)); usleep(20000); CHECK(!a.call(DRM_IOCTL_ASAHI_GET_TIME, t2) && t2.gpu_timestamp - t1.gpu_timestamp > 19000000 && t2.gpu_timestamp - t1.gpu_timestamp < 2000000000);
@@ -845,6 +867,8 @@ static void mesa(Model &m, const std::string &how)
     for (uint64_t bad : { 0ull, 0x3fffull, 0x30000004000ull, 0x30050400000ull, 0x7000000000ull, 0x76ffffc000ull, 0x3ffffff8000ull, ~0x3fffull }) CHECK(a.bind(vm[1], bad, 0x4000, big.handle, 0, 2) == -EINVAL && a.bind(vm[1], bad, 0x4000, 0, 0, 1) == -EINVAL);
     for (uint32_t flags : { 0u, 3u, 8u, 16u, 18u }) CHECK(a.bind(vm[1], 0x4000000, 0x4000, big.handle, 0, flags) == -EINVAL);
     CHECK(a.bind(vm[1], 0x4000000, 0x104000, big.handle, 0, 2) == -EINVAL && a.bind(vm[1], 0x4000000, 0x4000, big.handle, 0x100000, 2) == -EINVAL && a.bind(vm[1], 0x4000000, 0x8000, big.handle, ~0x3fffull, 2) == -EINVAL && a.bind(vm[1], 0x4000000, 0, big.handle, 0, 2) == -EINVAL && a.bind(vm[1], 0x4000000, 0x4000, mine.handle, 0, 2) == -EINVAL && a.bind(vm[1], 0x4000000, 0x4000, big.handle, 5, 2) == -EINVAL);
+
+    screen(a, vm[1]);
 
     /* binds over binds, against a plain list of what each page should be. vm[0] is a program of its own */
     const PDAGXSpace::Space where = (PDAGXSpace::Space)(PDAGXSpace::kProgram0 + 2); const uint64_t base = 0x200000000;
@@ -901,7 +925,7 @@ static void mesa(Model &m, const std::string &how)
     m.lazy = false; CHECK(m.drawings == drew + 40);
     auto no = [&](drm_asahi_cmd_render x, uint16_t vdm, uint16_t cdm, int e) { std::vector<uint8_t> v; both(v, DRM_ASAHI_CMD_RENDER, &x, sizeof(x), vdm, cdm); CHECK(b.submit(wq, v) == e); };
     no(picture, 1, 0, -EINVAL); no(picture, 0, 1, -EINVAL); no(drawing(0), 0, 0, -EINVAL); no(drawing(4096, 4096, 2048), 0, 0, -ENOMEM);
-    for (uint32_t flag = 1; flag; flag <<= 1) { drm_asahi_cmd_render x = drawing(); x.flags = flag; no(x, 0, 0, flag == 2 || flag == 1 << 18 ? 0 : -EINVAL); }
+    for (uint32_t flag = 1; flag; flag <<= 1) { drm_asahi_cmd_render x = drawing(); x.flags = flag; no(x, 0, 0, flag == 2 || flag == 1 << 18 || flag == 1u << 30 ? 0 : -EINVAL); }
     { drm_asahi_cmd_render x = drawing(); x.ts_frag.end.handle = 1; no(x, 0, 0, -ENOENT); }
     stamps(b, m, wq, picture, after);
     CHECK(!b.close(wq) && !b.drop(wm)); jobs = m.jobs;
@@ -950,6 +974,7 @@ int main(int argc, char **argv)
             uint64_t v = m.load(t + i * 8 + (0));
             if (v >> 40 == 0xfffffc) CHECK(m.entry(v) & 1 || v == kFw + 0xc0518000);
         }
+        CHECK((uint32_t)m.firm(0xfffffc20000f8e28ull, 4) == 3);     /* soft faults, which Mesa is told of */
         for (int c = 0; c < 2; c++) CHECK((m.at(kTTB + c * 16) & 1) && (m.at(kTTB + c * 16 + 8) & 1) && m.at(kTTB + c * 16) >> 48 == (uint64_t)c);
         uint64_t low = m.at(kTTB + 16) & kMask;
         for (int i = 0; i < 20 * 512; i++) {

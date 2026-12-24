@@ -84,8 +84,8 @@ PDAGXFirmware::walk(uint64_t table, uint32_t level)
 {
     uint32_t count = level == 0 ? kContexts : kPage / 8;
 
-    /* more tables than the regions hold means they point at each other */
-    if (++fTables > (fHandoff->regions[AGXHandoff::kPageTables].size + fHandoff->regions[AGXHandoff::kL2].size) / kPage) {
+    /* many more tables than the regions hold means they point at each other */
+    if (++fTables > 4 * (fHandoff->regions[AGXHandoff::kPageTables].size + fHandoff->regions[AGXHandoff::kL2].size) / kPage) {
         say("the firmware's page tables loop");
         return false;
     }
@@ -111,18 +111,49 @@ PDAGXFirmware::walk(uint64_t table, uint32_t level)
     return true;
 }
 
+/* the M4's are empty until the firmware runs: it connects its own tables as it starts */
 bool
-PDAGXFirmware::checkTables(void)
+PDAGXFirmware::checkTables(const char *when)
 {
-    if (!walk(fHandoff->regions[AGXHandoff::kPageTables].base, 0)) {
+    uint64_t root = fHandoff->regions[AGXHandoff::kPageTables].base;
+
+    fTables = fPages = 0;
+    if (!walk(root, 0)) {
         return false;
     }
-    say("the firmware's page tables: %u tables, %u pages", fTables, fPages);
-    if (fTables < 2) {
-        say("they are empty, so there is no firmware to start");
-        return false;
+    say("the firmware's page tables %s: %u tables, %u pages", when, fTables, fPages);
+    for (uint32_t i = 0, shown = 0; i < kContexts && shown < 8; i++) {
+        uint64_t entry = fMemory->read64(root + i * 8);
+
+        if (entry != 0) {
+            say("page table root entry %u: 0x%llx", i, (unsigned long long)entry);
+            shown++;
+        }
     }
     return true;
+}
+
+/* what the boot stages left, for when the start fails */
+void
+PDAGXFirmware::describeMemory(void)
+{
+    static const struct { uint32_t region; const char *name; } kinds[] = {
+        { AGXHandoff::kTTBs, "contexts" }, { AGXHandoff::kL2, "l2" }, { AGXHandoff::kMailbox, "handoff" },
+        { AGXHandoff::kFirmware, "firmware" },
+    };
+
+    for (uint32_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        uint64_t base = fHandoff->regions[kinds[i].region].base, size = fHandoff->regions[kinds[i].region].size;
+        uint32_t used = 0;
+
+        for (uint64_t at = 0; at < size; at += 64) {
+            used += fMemory->read64(base + at) != 0;
+        }
+        say("found %s: %016llx %016llx %016llx %016llx, %u of %u samples set", kinds[i].name,
+            (unsigned long long)fMemory->read64(base), (unsigned long long)fMemory->read64(base + 8),
+            (unsigned long long)fMemory->read64(base + 16), (unsigned long long)fMemory->read64(base + 24), used,
+            (uint32_t)(size / 64));
+    }
 }
 
 void
@@ -381,15 +412,18 @@ PDAGXFirmware::start(AGXBus *bus, AGXMemory *memory, const AGXHandoff *handoff)
         say("the GPU's processor already runs (0x%x); not starting it twice", control);
         return false;
     }
-    if (!checkTables()) {
+    if (!checkTables("before the start")) {
         return false;
     }
+    describeMemory();
     prepare();
     say("starting the GPU's processor");
     fBus->write32(AGXBus::kASC, kASCControl, control | kASCRun);
     if (!waitFor(&fMapDone, 5000) || !waitFor(&fIOPAck, 2000)) {
-        say("the GPU firmware did not start (endpoint map %d, power ack %d, status 0x%x)", fMapDone, fIOPAck,
-            fBus->read32(AGXBus::kASC, 0x48));
+        say("the GPU firmware did not start (endpoint map %d, power ack %d, control 0x%x, status 0x%x)", fMapDone,
+            fIOPAck, fBus->read32(AGXBus::kASC, kASCControl), fBus->read32(AGXBus::kASC, 0x48));
+        checkTables("after it failed");
+        describeMemory();
         return false;
     }
     send(kEPMgmt, kMessage(kSetAPPower) | kPowerOn);
@@ -408,7 +442,8 @@ PDAGXFirmware::start(AGXBus *bus, AGXMemory *memory, const AGXHandoff *handoff)
         poll();
         fBus->delayUS(1000);
     }
-    fStarted = !fDead;
+    /* the rest of the driver adds to these, so they must make sense */
+    fStarted = !fDead && checkTables("now that it runs");
     if (fStarted) {
         say("the GPU firmware is running (endpoints 0x%x, 0x%x) and waits for its settings", fSystem, fApplications);
     }

@@ -56,3 +56,8 @@ add_fbsdkpi_driver(PDDRMasahi
     XNU_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/PDDRMasahi.cpp"
 )
 target_include_directories(PDDRMasahi.kext PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../fbsdkpi/drm/include")
+
+# for QEMU, only with -DPD_AGX_FAKE=ON
+if(PD_AGX_FAKE)
+    add_subdirectory(tests/PDAGXFake)
+endif()

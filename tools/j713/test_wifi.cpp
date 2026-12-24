@@ -98,21 +98,26 @@ struct Model : PDAPCIeBus {
             reply(2, 0xe, b.id, rest);
         }
     }
+    uint32_t entryVersion = 112, entrySize = 172;
+    int spoil = 0;                          /* 1: elements past the end, 2: before the fixed part ends, 3: names differ */
     Bytes bss(const Network &n)
     {
-        Bytes ie, b(172);
+        Bytes ie, b(entrySize, 0xee);
         auto add = [&](std::initializer_list<int> v) { for (int x : v) ie.push_back((uint8_t)x); };
         add({ 0, (int)n.name.size() }); for (char c : n.name) ie.push_back((uint8_t)c);
         if (n.kind == 1 || n.kind == 3) add({ 48, 20, 1, 0, 0, 15, 172, n.kind == 3 ? 2 : 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0 });
         if (n.kind == 2) add({ 48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 8, 192, 0 });
         if (n.kind == 3) add({ 221, 22, 0, 80, 242, 1, 1, 0, 0, 80, 242, 2, 1, 0, 0, 80, 242, 2, 1, 0, 0, 80, 242, 2 });
         add({ 7, 200 });                                    /* one that runs past the end */
-        s32(&b[0], 112); s32(&b[4], 172 + (uint32_t)ie.size());
+        s32(&b[0], entryVersion); s32(&b[4], entrySize + (uint32_t)ie.size());
         memset(&b[8], 0x0a, 6); b[13] = n.last;
         s16(&b[14], 100); s16(&b[16], n.kind ? 0x11 : 1); b[18] = (uint8_t)n.name.size(); memcpy(&b[19], n.name.data(), n.name.size());
         s32(&b[52], 2); b[56] = 0x82; b[57] = 12;
         s16(&b[72], n.chanspec); s16(&b[78], (uint32_t)n.rssi); b[88] = (uint8_t)n.chanspec;
-        s16(&b[116], 172); s32(&b[120], (uint32_t)ie.size());
+        s16(&b[116], entrySize); s32(&b[120], (uint32_t)ie.size());
+        if (spoil == 1) s32(&b[120], (uint32_t)ie.size() + 1);
+        if (spoil == 2) s16(&b[116], 20);
+        if (spoil == 3) b[19] ^= 1;
         b.insert(b.end(), ie.begin(), ie.end());
         Bytes out(12); s32(&out[0], 12 + (uint32_t)b.size()); s32(&out[4], 112); s16(&out[8], 0x1234); s16(&out[10], 1);
         out.insert(out.end(), b.begin(), b.end());
@@ -394,6 +399,15 @@ int main()
     { Setup s; CHECK(s.go()); s.m.refuseFlow = true; CHECK(s.join("home") && s.wifi.state() == PDBCMWiFi::kAssociated && !s.wifi.joined()); }
     { Setup s; CHECK(s.go()); s.m.noScan = true; CHECK(!s.wifi.scan(nullptr, 0) && !s.wifi.scanning()); }
     { Setup s; CHECK(s.go()); s.m.silentScan = true; CHECK(s.wifi.scan(nullptr, 0)); s.poll(2000); CHECK(s.wifi.scanning()); s.poll(500); CHECK(!s.wifi.scanning()); }
+    for (uint32_t version : { 109u, 112u, 116u, 130u }) for (uint32_t size : { 152u, 172u, 200u, 260u }) {   /* later ones are longer */
+        Setup s; s.m.entryVersion = version; s.m.entrySize = size; CHECK(s.go() && s.wifi.scan(nullptr, 0)); s.poll();
+        CHECK(s.wifi.networkCount() == 7 && s.wifi.network(0)->pskOffered && s.wifi.network(0)->channel == 6 && s.join("home", 1) && s.wifi.joined()); }
+    for (int spoil = 1; spoil <= 3; spoil++) {
+        Setup s; s.m.spoil = spoil; s.m.entryVersion = 116; CHECK(s.go() && s.wifi.scan(nullptr, 0)); s.poll();
+        uint32_t hidden = 0;                                            /* they have no name to differ */
+        for (const Network &n : s.m.around) hidden += n.name.empty();
+        CHECK(!s.wifi.scanning() && s.wifi.networkCount() == (spoil == 3 ? hidden : 0)); }
+    { Setup s; s.m.entryVersion = 108; CHECK(s.go() && s.wifi.scan(nullptr, 0)); s.poll(); CHECK(s.wifi.networkCount() == 0); }
     { Setup s; s.m.noCLM = true; CHECK(!s.go()); }
     { Setup s; s.fw.regulatory.length = 0; CHECK(!s.go()); }
     printf("all Wi-Fi network tests passed\n");

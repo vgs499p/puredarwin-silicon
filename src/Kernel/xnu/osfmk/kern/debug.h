@@ -33,6 +33,7 @@
 
 #include <sys/appleapiopts.h>
 #include <sys/cdefs.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <uuid/uuid.h>

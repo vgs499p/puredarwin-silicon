@@ -67,6 +67,7 @@ PDAGXClient::describe(PDAGXDescription *d) const
     d->programBase = kPDAGXProgramBase;
     d->queueJobs = kPDAGXQueueJobs;
     d->attachments = kPDAGXAttachments;
+    d->softFaults = 1;      /* fault_control is 3 in the settings that the add-on gives the firmware */
 }
 
 bool

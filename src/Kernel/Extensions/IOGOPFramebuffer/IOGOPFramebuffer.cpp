@@ -1,3 +1,4 @@
+#include "PDGOPScreen.h"
 #include "IOGOPFramebuffer.h"
 #include "PDGOPPixels.h"
 
@@ -846,6 +847,32 @@ IOGOPFramebuffer::presentScaled(uint32_t index, uint64_t *sequence)
     *sequence = ++fFlips;
     IOLockUnlock(fScaleLock);
     return kIOReturnSuccess;
+}
+
+IOReturn
+IOGOPFramebuffer::callPlatformFunction(const OSSymbol *functionName, bool waitForFunction,
+                                       void *p1, void *p2, void *p3, void *p4)
+{
+    if (functionName == NULL || !functionName->isEqualTo(kPDGOPScreenFunction))
+        return IOFramebuffer::callPlatformFunction(functionName, waitForFunction, p1, p2, p3, p4);
+    PDGOPScreen *screen = (PDGOPScreen *)p1;
+    if (screen == NULL)
+        return kIOReturnBadArgument;
+    if (fbBase == NULL || bpp != 32 || drmHandedOver)
+        return kIOReturnNotReady;
+
+    IOLockLock(fScaleLock);
+    const bool ready = !consoleRestored;
+    if (ready) {
+        fShownValid = false;
+        screen->physical = (uint64_t)(uintptr_t)fbBase;
+        screen->width = width;
+        screen->height = height;
+        screen->pitch = pitch;
+        screen->deep = fDeep;
+    }
+    IOLockUnlock(fScaleLock);
+    return ready ? kIOReturnSuccess : kIOReturnNotReady;
 }
 
 IOReturn
