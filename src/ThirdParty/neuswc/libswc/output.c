@@ -65,6 +65,7 @@ bind_output(struct wl_client *client, void *data, uint32_t version, uint32_t id)
 	}
 
 	if (version >= 2) {
+		wl_output_send_scale(resource, (int32_t)swc.scale);
 		wl_output_send_done(resource);
 	}
 }
@@ -220,8 +221,10 @@ output_send_current(struct output *output)
 			if (flags & WL_OUTPUT_MODE_CURRENT)
 				wl_output_send_mode(resource, flags, mode->width, mode->height, mode->refresh);
 		}
-		if (wl_resource_get_version(resource) >= 2)
+		if (wl_resource_get_version(resource) >= 2) {
+			wl_output_send_scale(resource, (int32_t)swc.scale);
 			wl_output_send_done(resource);
+		}
 	}
 }
 

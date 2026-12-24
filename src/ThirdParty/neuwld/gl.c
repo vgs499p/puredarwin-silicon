@@ -201,6 +201,16 @@ struct gl_upload {
 	bool valid;
 };
 
+// what a source that says when it changes looks like now, whichever buffer it is drawn from
+struct gl_source {
+	const void *key;	// NULL when the slot is free, its texture may still be there
+	GLuint texture;
+	uint32_t width, height;
+	uint64_t used;
+	pixman_region32_t stale;	// what the texture does not have yet, in its pixels
+	bool ready;	// stale is initialized
+};
+
 struct gl_renderer {
 	struct wld_renderer base;
 	EGLDisplay display;
@@ -210,6 +220,9 @@ struct gl_renderer {
 	GLuint active_upload;
 	struct gl_upload uploads[12];
 	uint64_t upload_serial;
+	struct gl_source sources[48];
+	const void *source_key;
+	struct wld_gl_work work;
 	GLuint present_texture, present_fbo;
 	uint32_t present_width, present_height;
 	// reads back go through their own copy, so a second display never touches what the first scans out
@@ -621,16 +634,22 @@ static void draw(struct gl_renderer *r, int x, int y, int width, int height,
 // drawn from a client buffer is damage, so what the texture holds outside them is never shown
 static bool upload_buffer(struct gl_renderer *r, struct wld_buffer *src, const pixman_box32_t *boxes, int count);
 
+static uint64_t nanos_between(const struct timespec *from, const struct timespec *to)
+{
+	return (uint64_t)((int64_t)(to->tv_sec-from->tv_sec)*1000000000+(to->tv_nsec-from->tv_nsec));
+}
+
 // ARGON_GFX_TRACE: each upload's size and time
 static bool upload(struct gl_renderer *r, struct wld_buffer *src, const pixman_box32_t *boxes, int count)
 {
 	struct timespec t0,t1;
 	bool ok;
 
-	if(!gl_trace()) return upload_buffer(r,src,boxes,count);
 	clock_gettime(CLOCK_MONOTONIC,&t0);
 	ok=upload_buffer(r,src,boxes,count);
 	clock_gettime(CLOCK_MONOTONIC,&t1);
+	r->work.upload_nanos+=nanos_between(&t0,&t1);
+	if(!gl_trace()) return ok;
 	fprintf(stderr,"ARGON-GL upload %ux%u boxes %d, %ld us\n",src?src->width:0,src?src->height:0,boxes?count:-1,
 	        (long)((t1.tv_sec-t0.tv_sec)*1000000+(t1.tv_nsec-t0.tv_nsec)/1000));
 	return ok;
@@ -673,12 +692,91 @@ static void dmabuf_destroy(struct buffer *buffer)
 
 static const struct wld_buffer_impl gl_dmabuf_impl={ .map=dmabuf_map, .unmap=dmabuf_unmap, .destroy=dmabuf_destroy };
 
+static void window_texture(GLuint *texture, uint32_t width, uint32_t height)
+{
+	glGenTextures(1,texture);
+	glBindTexture(GL_TEXTURE_2D,*texture);
+	glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_BGRA,GL_UNSIGNED_BYTE,NULL);
+}
+
+// the slot of r->source_key with a texture of this size, a new one lacks everything
+static struct gl_source *source_slot(struct gl_renderer *r, uint32_t width, uint32_t height)
+{
+	struct gl_source *slot=NULL, *spare=NULL;
+
+	for(unsigned i=0;i<ARRAY_LENGTH(r->sources);i++) {
+		struct gl_source *s=&r->sources[i];
+		if(s->key==r->source_key) { slot=s; break; }
+		if(!s->key && s->texture) { glDeleteTextures(1,&s->texture); s->texture=0; }
+		if(!spare || (spare->key && (!s->key || s->used<spare->used))) spare=s;
+	}
+	if(!slot) slot=spare;
+	if(!slot->ready) { pixman_region32_init(&slot->stale); slot->ready=true; }
+	if(slot->key!=r->source_key || !slot->texture || slot->width!=width || slot->height!=height) {
+		if(slot->texture) glDeleteTextures(1,&slot->texture);
+		window_texture(&slot->texture,width,height);
+		slot->key=r->source_key; slot->width=width; slot->height=height;
+		pixman_region32_fini(&slot->stale);
+		pixman_region32_init_rect(&slot->stale,0,0,width,height);
+	}
+	slot->used=++r->upload_serial;
+	return slot;
+}
+
+#define SOURCE_BOXES_MAX 16
+
+// sends what is about to be drawn and has changed since it was last sent
+static bool upload_source(struct gl_renderer *r, struct wld_buffer *src, const pixman_box32_t *boxes, int count)
+{
+	struct gl_source *slot=source_slot(r,src->width,src->height);
+	pixman_region32_t need;
+	bool ok=true;
+	int n;
+
+	r->active_upload=slot->texture;
+	if(boxes) pixman_region32_init_rects(&need,boxes,count);
+	else pixman_region32_init_rect(&need,0,0,src->width,src->height);
+	pixman_region32_intersect(&need,&need,&slot->stale);
+	const pixman_box32_t *b=pixman_region32_rectangles(&need,&n);
+	// one larger piece is cheaper than many small ones, and the buffer has all of it
+	if(n>SOURCE_BOXES_MAX) { b=pixman_region32_extents(&need); n=1; }
+	if(n>0) {
+		if(wld_map(src)) {
+			glBindTexture(GL_TEXTURE_2D,slot->texture);
+			glPixelStorei(GL_UNPACK_ROW_LENGTH,src->pitch/4);
+			for(int i=0;i<n;i++) {
+				int w=b[i].x2-b[i].x1, h=b[i].y2-b[i].y1;
+				glTexSubImage2D(GL_TEXTURE_2D,0,b[i].x1,b[i].y1,w,h,GL_BGRA,GL_UNSIGNED_BYTE,
+				                (const uint8_t *)src->map+(size_t)b[i].y1*src->pitch+(size_t)b[i].x1*4);
+				r->work.uploaded+=(uint64_t)w*h;
+			}
+			glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+			wld_unmap(src);
+			pixman_region32_subtract(&slot->stale,&slot->stale,&need);
+		} else ok=false;
+	}
+	pixman_region32_fini(&need);
+	GLenum err=glGetError();
+	if(err!=GL_NO_ERROR) {
+		fprintf(stderr,"neuwld: upload failed, gl 0x%x\n",err);
+		r->failed=true;
+		return false;
+	}
+	return ok;
+}
+
 static bool upload_buffer(struct gl_renderer *r, struct wld_buffer *src, const pixman_box32_t *boxes, int count)
 {
 	if (src && src->impl==&gl_dmabuf_impl) {
 		r->active_upload=((struct gl_dmabuf *)src)->texture;
 		return true;
 	}
+	if (r->source_key && src && src->width && src->height && src->width<=UINT32_MAX/4 && src->pitch>=src->width*4)
+		return upload_source(r,src,boxes,count);
 	if (!src || !src->width || !src->height || src->width > UINT32_MAX/4 ||
 	    src->pitch < src->width*4 ||
 	    !wld_map(src)) return false;
@@ -723,6 +821,7 @@ static bool upload_buffer(struct gl_renderer *r, struct wld_buffer *src, const p
 			int x2=boxes[i].x2>(int)src->width?(int)src->width:boxes[i].x2;
 			int y2=boxes[i].y2>(int)src->height?(int)src->height:boxes[i].y2;
 			if (x2<=x1 || y2<=y1) continue;
+			r->work.uploaded+=(uint64_t)(x2-x1)*(y2-y1);
 			glTexSubImage2D(GL_TEXTURE_2D, 0, x1, y1, x2-x1, y2-y1, GL_BGRA, GL_UNSIGNED_BYTE,
 			                (const uint8_t *)src->map + (size_t)y1*src->pitch + (size_t)x1*4);
 		}
@@ -1088,6 +1187,10 @@ static void destroy(struct wld_renderer *base)
 			if(r->uploads[i].texture) glDeleteTextures(1,&r->uploads[i].texture);
 			if(r->uploads[i].buffer) wld_buffer_unreference(r->uploads[i].buffer);
 		}
+		for (unsigned i=0;i<ARRAY_LENGTH(r->sources);i++) {
+			if(r->sources[i].texture) glDeleteTextures(1,&r->sources[i].texture);
+			if(r->sources[i].ready) pixman_region32_fini(&r->sources[i].stale);
+		}
 		if(r->present_fbo) glDeleteFramebuffers(1,&r->present_fbo);
 		if(r->present_texture) glDeleteTextures(1,&r->present_texture);
 		if(r->readback_fbo) glDeleteFramebuffers(1,&r->readback_fbo);
@@ -1154,7 +1257,7 @@ static enum wld_gl_present_result present_to_scanout(struct wld_renderer *base, 
                                                      struct wld_buffer *cursor, int32_t cursor_x, int32_t cursor_y,
                                                      const pixman_region32_t *damage,
                                                      uint32_t *pixels, size_t pitch, bool top_down,
-                                                     GLuint into)
+                                                     GLuint into, GLuint screen)
 {
 	struct gl_renderer *r=gl_renderer(base);
 	if(!buffer || r->failed || !make_current(r)) {
@@ -1304,6 +1407,16 @@ static enum wld_gl_present_result present_to_scanout(struct wld_renderer *base, 
 					fprintf(stderr,"ARGON-GL scanout finish %ld us\n",
 					        (long)((t1.tv_sec-t0.tv_sec)*1000000+(t1.tv_nsec-t0.tv_nsec)/1000));
 				}
+			} else if(screen) {
+				// the display shows this buffer while it is drawn, so it only ever gets finished pixels, in one go
+				struct timespec t0,t1;
+				clock_gettime(CLOCK_MONOTONIC,&t0);
+				glBindFramebuffer(GL_READ_FRAMEBUFFER,*copy_fbo);
+				glBindFramebuffer(GL_DRAW_FRAMEBUFFER,screen);
+				glBlitFramebuffer(x1,y1,x2,y2,x1,y1,x2,y2,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+				glFinish();
+				clock_gettime(CLOCK_MONOTONIC,&t1);
+				r->work.finish_nanos+=nanos_between(&t0,&t1);
 			} else glFlush();
 		}
 		GLenum err=glGetError();
@@ -1337,7 +1450,7 @@ EXPORT enum wld_gl_present_result wld_gl_present_damage(struct wld_renderer *bas
                                                        uint32_t *pixels, size_t pitch)
 {
 	if (wld_nvgl_is(base)) return wld_nvgl_present_damage(base, buffer, cursor, cursor_x, cursor_y, damage, pixels, pitch);
-	return present_to_scanout(base,buffer,cursor,cursor_x,cursor_y,damage,pixels,pitch,true,0);
+	return present_to_scanout(base,buffer,cursor,cursor_x,cursor_y,damage,pixels,pitch,true,0,0);
 }
 
 static void drop_output(struct gl_renderer *r, int output)
@@ -1361,13 +1474,11 @@ static void drop_scanout(struct gl_renderer *r)
 		drop_output(r,i);
 }
 
-// the display's XRGB8888 linear buffers as render targets, count 0 drops them again
+// the display's linear buffers as render targets, count 0 drops them again
 // output names the display, 0 the first one
-EXPORT bool wld_gl_set_output_dmabufs(struct wld_renderer *base, int output, const int *fds, int count,
-                                      uint32_t width, uint32_t height, uint32_t pitch)
+static bool import_output(struct wld_renderer *base, int output, const int *fds, int count,
+                          uint32_t width, uint32_t height, uint32_t pitch, uint32_t fourcc)
 {
-	if (wld_nvgl_is(base))
-		return output==0 && wld_nvgl_set_scanout_dmabufs(base, fds, count, width, height, pitch);
 	if (output<0 || output>=WLD_GL_MAX_OUTPUTS) return false;
 	struct gl_renderer *r=gl_renderer(base);
 	struct gl_scanout *o=&r->scanout[output];
@@ -1382,7 +1493,7 @@ EXPORT bool wld_gl_set_output_dmabufs(struct wld_renderer *base, int output, con
 	if(count>2 || (count && (!create_image || !target_storage))) ok=false;
 	for(int i=0;i<count && ok;i++) {
 		const EGLint attr[]={ EGL_WIDTH,(EGLint)width, EGL_HEIGHT,(EGLint)height,
-			EGL_LINUX_DRM_FOURCC_EXT,0x34325258, // XR24
+			EGL_LINUX_DRM_FOURCC_EXT,(EGLint)fourcc,
 			EGL_DMA_BUF_PLANE0_FD_EXT,fds[i], EGL_DMA_BUF_PLANE0_OFFSET_EXT,0,
 			EGL_DMA_BUF_PLANE0_PITCH_EXT,(EGLint)pitch,
 			EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,0, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,0, EGL_NONE };
@@ -1414,6 +1525,73 @@ EXPORT bool wld_gl_set_output_dmabufs(struct wld_renderer *base, int output, con
 	o->width=width; o->height=height;
 	eglMakeCurrent(r->display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
 	return ok;
+}
+
+EXPORT bool wld_gl_set_output_dmabufs(struct wld_renderer *base, int output, const int *fds, int count,
+                                      uint32_t width, uint32_t height, uint32_t pitch)
+{
+	if (wld_nvgl_is(base))
+		return output==0 && wld_nvgl_set_scanout_dmabufs(base, fds, count, width, height, pitch);
+	return import_output(base,output,fds,count,width,height,pitch,0x34325258); // XR24
+}
+
+EXPORT bool wld_gl_set_screen_dmabuf(struct wld_renderer *base, int fd, uint32_t width, uint32_t height, uint32_t pitch,
+                                     uint32_t fourcc)
+{
+	return !wld_nvgl_is(base) && import_output(base,0,&fd,fd>=0,width,height,pitch,fourcc);
+}
+
+EXPORT enum wld_gl_present_result wld_gl_present_screen(struct wld_renderer *base, struct wld_buffer *buffer,
+                                                        struct wld_buffer *cursor, int32_t cursor_x, int32_t cursor_y,
+                                                        const pixman_region32_t *damage)
+{
+	struct gl_renderer *r=gl_renderer(base);
+	struct gl_scanout *o=&r->scanout[0];
+
+	if(wld_nvgl_is(base) || o->count!=1 || buffer->width!=o->width || buffer->height!=o->height)
+		return WLD_GL_PRESENT_FAILED;
+	return present_to_scanout(base,buffer,cursor,cursor_x,cursor_y,damage,NULL,0,true,0,o->fbo[0]);
+}
+
+EXPORT void wld_gl_set_source(struct wld_renderer *base, const void *key)
+{
+	if(!wld_nvgl_is(base)) gl_renderer(base)->source_key=key;
+}
+
+EXPORT void wld_gl_source_changed(struct wld_renderer *base, const void *key, const pixman_region32_t *pixels)
+{
+	if(wld_nvgl_is(base)) return;
+	struct gl_renderer *r=gl_renderer(base);
+	for(unsigned i=0;i<ARRAY_LENGTH(r->sources);i++) {
+		struct gl_source *s=&r->sources[i];
+		if(s->key!=key || !s->ready) continue;
+		if(pixels) {
+			pixman_region32_union(&s->stale,&s->stale,(pixman_region32_t *)pixels);
+			pixman_region32_intersect_rect(&s->stale,&s->stale,0,0,s->width,s->height);
+		} else {
+			pixman_region32_fini(&s->stale);
+			pixman_region32_init_rect(&s->stale,0,0,s->width,s->height);
+		}
+		return;
+	}
+}
+
+// its texture goes when the next one is looked for, there may be no context now
+EXPORT void wld_gl_source_gone(struct wld_renderer *base, const void *key)
+{
+	if(wld_nvgl_is(base)) return;
+	struct gl_renderer *r=gl_renderer(base);
+	for(unsigned i=0;i<ARRAY_LENGTH(r->sources);i++)
+		if(r->sources[i].key==key) r->sources[i].key=NULL;
+}
+
+EXPORT struct wld_gl_work wld_gl_take_work(struct wld_renderer *base)
+{
+	struct wld_gl_work work={0};
+	if(wld_nvgl_is(base)) return work;
+	work=gl_renderer(base)->work;
+	gl_renderer(base)->work=(struct wld_gl_work){0};
+	return work;
 }
 
 EXPORT bool wld_gl_set_scanout_dmabufs(struct wld_renderer *base, const int *fds, int count,
@@ -1506,7 +1684,7 @@ EXPORT enum wld_gl_present_result wld_gl_present_output(struct wld_renderer *bas
 		fprintf(stderr,"neuwld: no scanout target %d of output %d for %ux%u\n",index,output,buffer->width,buffer->height);
 		return WLD_GL_PRESENT_FAILED;
 	}
-	return present_to_scanout(base,buffer,cursor,cursor_x,cursor_y,damage,NULL,0,true,o->fbo[index]);
+	return present_to_scanout(base,buffer,cursor,cursor_x,cursor_y,damage,NULL,0,true,o->fbo[index],0);
 }
 
 EXPORT enum wld_gl_present_result wld_gl_present_scanout(struct wld_renderer *base, struct wld_buffer *buffer,

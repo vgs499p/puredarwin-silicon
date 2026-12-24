@@ -14,6 +14,7 @@
 - (CGSize)surfaceSize;
 - (void)setWindowOrigin:(CGPoint)origin;
 - (void)configureDevice:(id)device pixelFormat:(NSUInteger)format size:(CGSize)size;
+- (void)setSurfaceScale:(int)scale;
 - (id<CAMetalDrawable>)nextDrawable;
 - (void *)relinquishWaylandSurface:(void **)subsurface;
 + (id<CAMetalDrawable>)offscreenDrawableForLayer:(CAMetalLayer *)layer;
@@ -147,6 +148,8 @@ static void *ws(const char *name) {
     _viewSize = size;
     if (_drawableSize.width <= 0 || _drawableSize.height <= 0)
         [self _configure];
+    else
+        [self _configureScale];
 }
 
 - (void)_pdDetach {
@@ -188,8 +191,23 @@ static void *ws(const char *name) {
     return _extSurface;
 }
 
+// an app that draws at the screen's pixels asks for drawables larger than the view
+- (void)_configureScale {
+    void (*setScale)(void *, int) = ws("_windowServerSetSurfaceScale");
+    int scale = 1;
+
+    if (_viewSize.width >= 1 && _drawableSize.width >= 1)
+        scale = (int)(_drawableSize.width / _viewSize.width + 0.5);
+    if (scale < 1 || scale > 2)
+        scale = 1;
+    if (_extSurface && setScale)
+        setScale(_extSurface, scale);
+    [_backend setSurfaceScale:scale];
+}
+
 - (void)_configure {
     [_backend configureDevice:_device pixelFormat:_pixelFormat size:[self _swapchainSize]];
+    [self _configureScale];
 }
 
 - (void)setWindowOrigin:(CGPoint)origin {

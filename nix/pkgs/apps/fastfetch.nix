@@ -122,6 +122,53 @@ SNDEOF
     # gpu_apple.c wants IOGraphicsLib.h and physicaldisk_apple.c the NVMe SMART
     # library; neither is in IOKitUser yet. The gpu_apple.m stub below stays -
     # gpu_nosupport.c only defines ffDetectGPUImpl, not ffGpuDetectDriverVersion.
+    # what it can list here is a GPU that is part of the chip, whose driver names itself
+    cat > src/detection/gpu/gpu_nosupport.c <<'GPUCEOF'
+#include "gpu.h"
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+
+const char* ffDetectGPUImpl(FF_A_UNUSED const FFGPUOptions* options, FFlist* gpus)
+{
+    io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("PDAppleAGX"));
+    CFTypeRef model, cores;
+    char name[64] = "";
+    int count = FF_GPU_CORE_COUNT_UNSET;
+
+    if (!service)
+        return "No GPU that names itself";
+    model = IORegistryEntryCreateCFProperty(service, CFSTR("model"), kCFAllocatorDefault, 0);
+    cores = IORegistryEntryCreateCFProperty(service, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0);
+    if (model && CFGetTypeID(model) == CFStringGetTypeID())
+        CFStringGetCString(model, name, sizeof(name), kCFStringEncodingUTF8);
+    if (cores && CFGetTypeID(cores) == CFNumberGetTypeID())
+        CFNumberGetValue(cores, kCFNumberIntType, &count);
+    if (model)
+        CFRelease(model);
+    if (cores)
+        CFRelease(cores);
+    IOObjectRelease(service);
+    if (!name[0])
+        return "The GPU's driver gave no name";
+
+    FFGPUResult* gpu = FF_LIST_ADD(FFGPUResult, *gpus);
+    gpu->index = FF_GPU_INDEX_UNSET;
+    gpu->type = FF_GPU_TYPE_INTEGRATED;
+    ffStrbufInitStatic(&gpu->vendor, FF_GPU_VENDOR_NAME_APPLE);
+    ffStrbufInitS(&gpu->name, name);
+    ffStrbufInitStatic(&gpu->driver, "PDAppleAGX");
+    ffStrbufInit(&gpu->platformApi);
+    ffStrbufInit(&gpu->memoryType);
+    gpu->temperature = FF_GPU_TEMP_UNSET;
+    gpu->coreUsage = FF_GPU_CORE_USAGE_UNSET;
+    gpu->coreCount = count;
+    gpu->frequency = FF_GPU_FREQUENCY_UNSET;
+    gpu->dedicated.total = gpu->dedicated.used = FF_GPU_VMEM_SIZE_UNSET;
+    gpu->shared.total = gpu->shared.used = FF_GPU_VMEM_SIZE_UNSET;
+    gpu->deviceId = 0;
+    return NULL;
+}
+GPUCEOF
     sed -i \
       -e 's#src/detection/gpu/gpu_apple\.c#src/detection/gpu/gpu_nosupport.c#' \
       -e 's#src/detection/physicaldisk/physicaldisk_apple\.c#src/detection/physicaldisk/physicaldisk_nosupport.c#' \

@@ -69,6 +69,13 @@ void _NSAppearanceDrawView(NSView *view, void (^draw)(void));
 -(void)_setContentsWithoutRender:(id)value;
 @end
 
+// the backing store's pixels: points times the window's scale, origin unchanged
+static CGFloat backingScale(NSView *self){
+   NSWindow *window=[self window];
+
+   return window!=nil ? [window backingScaleFactor] : 1.0;
+}
+
 @implementation NSView
 
 static BOOL NSViewLayersEnabled=NO;
@@ -959,6 +966,7 @@ static void updateMetalLayer(NSView *self){
 
     if(_layer!=nil && !isSurfaceLayer(_layer))
         configureLayerGeometry(self);
+    [_layerContext setScale:backingScale(self)];
     [_layerContext setFrame:layerFrame];
 
    invalidateTransform(self);
@@ -1747,11 +1755,12 @@ static char trackingRectTagKey;
    return [NSViewBackingLayer layer];
 }
 
-// the backing store's pixels: points times the window's scale, origin unchanged
-static CGFloat backingScale(NSView *self){
-   NSWindow *window=[self window];
-
-   return window!=nil ? [window backingScaleFactor] : 1.0;
+// the window's backing store went to another scale
+-(void)_windowScaleChanged {
+   [_layerContext setScale:backingScale(self)];
+   [self viewDidChangeBackingProperties];
+   for(NSView *view in _subviews)
+    [view _windowScaleChanged];
 }
 
 -(NSSize)convertSizeToBacking:(NSSize)size {
@@ -1801,6 +1810,7 @@ static CGFloat backingScale(NSView *self){
 -(void)_createLayerContextIfNeeded {
    if(_layerContext==nil && layerAncestor(self)==nil){
     _layerContext=[[CALayerContext alloc] initWithFrame:[self frame]];
+    [_layerContext setScale:backingScale(self)];
     [_layerContext setDelegate:self];
     [_layerContext setLayer:_layer];
    }
@@ -1833,7 +1843,7 @@ static CGFloat backingScale(NSView *self){
     CGContextTranslateCTM(port,0,NSMaxY(bounds)+NSMinY(bounds));
     CGContextScaleCTM(port,1,-1);
    }
-   drawn=O2ContextDrawGLESTexture((O2ContextRef)port,texture,(int)[self frame].size.width,(int)[self frame].size.height,O2RectMake(bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height));
+   drawn=O2ContextDrawGLESTexture((O2ContextRef)port,texture,(int)([self frame].size.width*backingScale(self)),(int)([self frame].size.height*backingScale(self)),O2RectMake(bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height));
    CGContextRestoreGState(port);
    if(getenv("PD_WS_STATS")!=NULL){
     static int reported;
@@ -1886,6 +1896,8 @@ static void attachRemoteLayers(NSView *view, CALayer *parent, CGPoint origin, NS
    // a bare backing layer has nothing of its own to show, so skip the readback
    if([[_layer sublayers] count]==0 && [_layer contents]==nil && [_layer backgroundColor]==NULL && [_layer borderWidth]==0)
     return;
+   // a view can be given its layer before its window
+   [_layerContext setScale:backingScale(self)];
    [_layerContext render];
    if(_remoteSurfaceLayers==nil && [self _drawLayerTextureOnGPU])
     return;
@@ -2364,8 +2376,9 @@ static NSGraphicsContext *graphicsContextForView(NSView *view){
     NSRect             frame=[view frame];
 
     traceBackingDisplay(view,frame);
-    size_t             width=frame.size.width;
-    size_t             height=frame.size.height;
+    size_t             scale=MAX(1,(size_t)[[view window] backingScaleFactor]);
+    size_t             width=(size_t)frame.size.width*scale;
+    size_t             height=(size_t)frame.size.height*scale;
     static char        backingKey;
     NSGraphicsContext *result=objc_getAssociatedObject(view,&backingKey);
     CGContextRef       port=[result graphicsPort];
@@ -2376,7 +2389,7 @@ static NSGraphicsContext *graphicsContextForView(NSView *view){
      CGContextSaveGState(port);
      CGContextResetClip(port);
      CGContextSetCTM(port,CGAffineTransformIdentity);
-     CGContextClearRect(port,CGRectMake(0,0,width,height));
+     CGContextClearRect(port,CGRectMake(0,0,width/scale,height/scale));
      CGContextRestoreGState(port);
      return result;
     }
@@ -2384,6 +2397,8 @@ static NSGraphicsContext *graphicsContextForView(NSView *view){
     CGColorSpaceRef    colorSpace=CGColorSpaceCreateDeviceRGB();
     CGContextRef       context=CGBitmapContextCreate(NULL,width,height,8,0,colorSpace,kCGImageAlphaPremultipliedFirst|kCGBitmapByteOrder32Host);
 
+    if(context!=NULL && scale>1)
+     CGContextSetBaseCTM(context,CGAffineTransformMakeScale(scale,scale));
     result=[NSGraphicsContext graphicsContextWithGraphicsPort:context flipped:NO];
     objc_setAssociatedObject(view,&backingKey,result,OBJC_ASSOCIATION_RETAIN);
     CGColorSpaceRelease(colorSpace);

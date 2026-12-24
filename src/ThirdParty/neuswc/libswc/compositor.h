@@ -41,6 +41,8 @@ struct decor_part_buffer {
 	uint32_t width, height, stride;
 	uint32_t tiled_width, tiled_height;
 	bool opaque;
+	// the display's scale the buffers are drawn for, and how many of data's pixels make a point
+	uint32_t for_scale, data_scale, pixel_width, pixel_height;
 };
 
 struct swc_compositor {
@@ -79,7 +81,10 @@ struct compositor_view {
 	struct surface *surface;
 	// a killed client's wl_surface goes before the role that owns this view, so it clears surface
 	struct wl_listener surface_destroy_listener;
+	// what is drawn, with the display's pixels: the client's buffer, or a copy where that one cannot be drawn as it is
 	struct wld_buffer *buffer;
+	// the scales the copy was made from and for
+	uint32_t proxy_from, proxy_to;
 	bool buffer_opaque_valid;
 	bool buffer_opaque;
 	struct window *window;

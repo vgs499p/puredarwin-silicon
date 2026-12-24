@@ -71,7 +71,7 @@ stdenv.mkDerivation {
       -isysroot $DARWIN_SDK_ROOT
       -mmacosx-version-min=26.5
       -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
-      -fno-stack-protector
+      -fno-stack-protector -O2 -fno-strict-aliasing
       -fobjc-exceptions -fblocks -fno-objc-arc
       -Wno-deprecated-objc-isa-usage -Wno-objc-root-class
       -Wno-nullability-completeness -Wno-int-conversion

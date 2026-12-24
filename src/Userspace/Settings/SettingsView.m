@@ -15,6 +15,7 @@
 #include "pdaccounts_client.h"
 #include <errno.h>
 #include <math.h>
+#include <sys/sysctl.h>
 #include <pwd.h>
 #include <string.h>
 #include <Carbon/Carbon.h>
@@ -154,7 +155,8 @@ static NSImage *bannerPicture(NSString *path, PDDesktopMode mode, NSColor *color
 {
     static NSImage *ready;
     static NSString *readyKey, *buildingKey;
-    NSString *key = [NSString stringWithFormat:@"%@|%d|%@|%gx%g", path, (int)mode, color, screen.width, screen.height];
+    NSInteger scale = MAX(1, (NSInteger)[[view window] backingScaleFactor]);
+    NSString *key = [NSString stringWithFormat:@"%@|%d|%@|%gx%g@%d", path, (int)mode, color, screen.width, screen.height, (int)scale];
 
     if (ready != nil && [readyKey isEqualToString:key])
         return ready;
@@ -168,19 +170,22 @@ static NSImage *bannerPicture(NSString *path, PDDesktopMode mode, NSColor *color
         NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
         NSImage *full = [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
         NSInteger w = (NSInteger)ceil(screen.width), h = (NSInteger)ceil(screen.height), padded = (w + 15) & ~(NSInteger)15;
+        NSInteger wide = padded * scale, high = h * scale;
         NSImage *built = nil;
 
         if (full != nil && [full size].width > 0 && [full size].height > 0) {
-            NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(int)padded pixelsHigh:(int)h
+            NSBitmapImageRep *rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:(int)wide pixelsHigh:(int)high
                                                                           bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
-                                                                         colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:(int)(padded * 4) bitsPerPixel:32] autorelease];
-            NSRect area = NSMakeRect(0, 0, w, h);
+                                                                         colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:(int)(wide * 4) bitsPerPixel:32] autorelease];
+            // drawn at the display's pixels, shown at the size in points
+            NSRect area = NSMakeRect(0, 0, w * scale, high);
 
             [NSGraphicsContext saveGraphicsState];
             [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
             PDDesktopDraw(full, mode, color, area, area, NO);
             [NSGraphicsContext restoreGraphicsState];
             built = [[NSImage alloc] initWithSize:NSMakeSize(padded, h)];
+            [rep setSize:NSMakeSize(padded, h)];
             [built addRepresentation:rep];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -2565,6 +2570,8 @@ static NSDictionary *compositorMode(CGDisplayModeRef m)
         [rows addObject:[self valueRow:d[0] value:d[1]]];
     [rows addObject:[self pointerSpeedRow]];
     [rows addObject:[self keyboardLayoutRow]];
+    if ([self keyboardLightRow] != nil)
+        [rows addObject:[self keyboardLightRow]];
     return [self card:rows at:y];
 }
 
@@ -2603,6 +2610,27 @@ static double pointerSpeedHeld = 0;
             return;
         }
         pointerSpeedHeld = 0;
+    }];
+}
+
+// the light under the keys in percent, nil where the keyboard has none
+- (NSDictionary *)keyboardLightRow
+{
+    const char *name = "machdep.keyboard_backlight";
+    int percent = 0;
+    size_t size = sizeof(percent);
+
+    if (sysctlbyname(name, &percent, &size, NULL, 0) != 0)
+        return nil;
+    // a driver that only lets an administrator set it still has the keys for it
+    if (sysctlbyname(name, NULL, NULL, &percent, sizeof(percent)) != 0)
+        return [self valueRow:NSLocalizedString(@"Keyboard brightness", @"") value:[NSString stringWithFormat:@"%d%%", percent]];
+    return [self sliderRow:NSLocalizedString(@"Keyboard brightness", @"") value:percent / 100.0
+                    change:^(CGFloat v, BOOL dragging) {
+        int wanted = (int)lround(MIN(MAX(v, 0), 1) * 100);
+
+        sysctlbyname(name, NULL, NULL, &wanted, sizeof(wanted));
+        [self setNeedsDisplay:YES];
     }];
 }
 

@@ -78,7 +78,7 @@ stdenv.mkDerivation ({
     "-Dlmsensors=disabled"
     "-Dzstd=disabled"
     "-Dbuild-tests=false"
-  ];
+  ] ++ lib.optional (driver == "gravity") "-Dhk-gpu-busy-counters=false";  # on by default, Linux only
 
 } // lib.optionalAttrs stdenv.hostPlatform.isDarwin {
   # a Mac has no libdrm, and these tools do without it: only they are built there, not the driver

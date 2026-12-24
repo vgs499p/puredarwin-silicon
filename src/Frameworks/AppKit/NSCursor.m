@@ -401,22 +401,9 @@ static NSMutableArray *_cursorStack=nil;
    [[NSDisplay currentDisplay] unhideCursor];
 }
 
-// one hide however often it is asked for, a typing app asks on every key, and the next pointer motion undoes it
-static BOOL pdHiddenUntilMouseMoves;
-
+// the window server's side brings it back, so it does not stay away while the app is busy or shows a sheet
 +(void)setHiddenUntilMouseMoves:(BOOL)flag {
-   if(flag==pdHiddenUntilMouseMoves)
-    return;
-   pdHiddenUntilMouseMoves=flag;
-   if(flag)
-    [self hide];
-   else
-    [self unhide];
-}
-
-+(void)_pdPointerMoved {
-   if(pdHiddenUntilMouseMoves)
-    [self setHiddenUntilMouseMoves:NO];
+   [[NSDisplay currentDisplay] setCursorHiddenUntilMouseMoves:flag];
 }
 
 -initWithImage:(NSImage *)image foregroundColorHint:(NSColor *)foregroundHint backgroundColorHint:(NSColor *)backgroundHint hotSpot:(NSPoint)hotSpot {

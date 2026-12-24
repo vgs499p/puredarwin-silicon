@@ -70,6 +70,15 @@ void _windowServerSetCursorHidden(int hidden) {
         wsWayland_windowServerSetCursorHidden(hidden);
 }
 
+void wsWayland_windowServerSetCursorHiddenUntilMoved(int hidden);
+void wsX11_windowServerSetCursorHiddenUntilMoved(int hidden);
+void _windowServerSetCursorHiddenUntilMoved(int hidden) {
+    if (useX11())
+        wsX11_windowServerSetCursorHiddenUntilMoved(hidden);
+    else
+        wsWayland_windowServerSetCursorHiddenUntilMoved(hidden);
+}
+
 int wsWayland_windowServerConnect(void);
 int wsX11_windowServerConnect(void);
 int _windowServerConnect(void) {
@@ -86,6 +95,36 @@ kern_return_t wsWayland_windowServerRPC(void *data, size_t len, void *reply, int
 kern_return_t wsX11_windowServerRPC(void *data, size_t len, void *reply, int *replyLen);
 kern_return_t _windowServerRPC(void *data, size_t len, void *reply, int *replyLen) {
     return useX11() ? wsX11_windowServerRPC(data, len, reply, replyLen) : wsWayland_windowServerRPC(data, len, reply, replyLen);
+}
+
+int wsWayland_windowServerScale(void);
+int wsX11_windowServerScale(void);
+int _windowServerScale(void) {
+    return useX11() ? wsX11_windowServerScale() : wsWayland_windowServerScale();
+}
+
+int wsWayland_windowServerWindowScale(int windowID);
+int wsX11_windowServerWindowScale(int windowID);
+int _windowServerWindowScale(int windowID) {
+    return useX11() ? wsX11_windowServerWindowScale(windowID) : wsWayland_windowServerWindowScale(windowID);
+}
+
+void wsWayland_windowServerSetSurfaceScale(void *surface, int scale);
+void wsX11_windowServerSetSurfaceScale(void *surface, int scale);
+void _windowServerSetSurfaceScale(void *surface, int scale) {
+    if (useX11())
+        wsX11_windowServerSetSurfaceScale(surface, scale);
+    else
+        wsWayland_windowServerSetSurfaceScale(surface, scale);
+}
+
+void wsWayland_windowServerSetPresenterScale(void *presenter, int scale);
+void wsX11_windowServerSetPresenterScale(void *presenter, int scale);
+void _windowServerSetPresenterScale(void *presenter, int scale) {
+    if (useX11())
+        wsX11_windowServerSetPresenterScale(presenter, scale);
+    else
+        wsWayland_windowServerSetPresenterScale(presenter, scale);
 }
 
 int wsWayland_windowServerActivateWindow(int windowID);

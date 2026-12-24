@@ -23,6 +23,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 #import <Foundation/NSKeyedArchiver.h>
 #import <AppKit/NSRaise.h>
 #import <AppKit/PDAssetCatalog.h>
+#import <Onyx2D/O2Context.h>
 
 #define ABS(x) ((x)>=0 ? (x) : -(x))
 
@@ -241,8 +242,30 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
         return self;
 }
 
--initWithContentsOfFile:(NSString *)path {
+// an @2x file has two pixels to a point
+static NSArray *imageRepsOfFile(NSString *path) {
    NSArray *reps=[NSImageRep imageRepsWithContentsOfFile:path];
+
+   if([[path stringByDeletingPathExtension] hasSuffix:@"@2x"]){
+    for(NSImageRep *rep in reps){
+     if([rep pixelsWide]>0 && [rep pixelsHigh]>0)
+      [rep setSize:NSMakeSize([rep pixelsWide]/2.0,[rep pixelsHigh]/2.0)];
+    }
+   }
+   return reps;
+}
+
+-initWithContentsOfFile:(NSString *)path {
+   NSArray *reps=imageRepsOfFile(path);
+   NSString *name=[path stringByDeletingPathExtension];
+
+   // the sharper version beside it comes along, for dense displays
+   if([reps count]>0 && ![name hasSuffix:@"@2x"]){
+    NSString *dense=[[name stringByAppendingString:@"@2x"] stringByAppendingPathExtension:[path pathExtension]];
+
+    if(dense!=nil && [[NSFileManager defaultManager] fileExistsAtPath:dense])
+     reps=[reps arrayByAddingObjectsFromArray:imageRepsOfFile(dense)];
+   }
 
    if([reps count]==0){
        [self release];
@@ -517,12 +540,22 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
 
 }
 
+// a representation without pixels, a PDF say, counts by its size
+static NSSize pixelSize(NSImageRep *rep) {
+   if([rep pixelsWide]>0 && [rep pixelsHigh]>0)
+    return NSMakeSize([rep pixelsWide],[rep pixelsHigh]);
+   return [rep size];
+}
+
 -(NSImageRep *)_bestUncachedFallbackCachedRepresentationForDevice:(NSDictionary *)device size:(NSSize)size {
    int i,count=[_representations count];
    NSImageRep *best=nil;
 
-   size.width=ABS(size.width);
-   size.height=ABS(size.height);
+   // what counts is how many pixels the image will cover
+   CGFloat scale=O2ContextGetBaseScale((O2ContextRef)NSCurrentGraphicsPort());
+
+   size.width=ABS(size.width)*scale;
+   size.height=ABS(size.height)*scale;
 
    for(i=0;i<count;i++){
     NSImageRep *check=[_representations objectAtIndex:i];
@@ -531,8 +564,8 @@ NSString *const NSImageNameApplicationIcon=@"NSApplicationIcon";
      if(best==nil)
       best=check;
      else {
-      NSSize checkSize=[check size];
-      NSSize bestSize=[best size];
+      NSSize checkSize=pixelSize(check);
+      NSSize bestSize=pixelSize(best);
       float  checkArea=checkSize.width*checkSize.height;
       float  bestArea=bestSize.width*bestSize.height;
       float  desiredArea=size.width*size.height;

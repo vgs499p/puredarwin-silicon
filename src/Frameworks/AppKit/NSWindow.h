@@ -311,6 +311,8 @@ APPKIT_EXPORT NSString *const NSWindowDidEndLiveResizeNotification;
     // what changed since the last flush, in window coordinates, sent with kWSWindowFlush
     NSRect _damage;
     BOOL _damageFull;
+    // pixels per point of the backing store, 0 before there is one
+    int _bufferScale;
 }
 
 + (NSWindowDepth)defaultDepthLimit;

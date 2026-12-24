@@ -53,6 +53,7 @@ static os_unfair_lock liveContextsLock=OS_UNFAIR_LOCK_INIT;
    CGLError error;
 
    _frame=rect;
+   _scale=1;
    // layers that go away queue their texture names here, the next frame frees them
    _deleteTextureIds=[[NSMutableArray alloc] init];
    // with the ES backend chosen the layers are drawn by OpenGL ES, a CGL context is not made
@@ -132,21 +133,42 @@ static os_unfair_lock liveContextsLock=OS_UNFAIR_LOCK_INIT;
 
    _frame=rect;
    if(_usesES){
-    if(resized){
-     CARenderer *renderer=[[CARenderer rendererWithGLESSize:rect.size] retain];
-
-     if(renderer!=nil){
-      [renderer setGLESFlipped:YES];
-      [renderer setLayer:_layer];
-      [_renderer release];
-      _renderer=renderer;
-     }
-    }
+    if(resized)
+     [self _remakeESRenderer];
     return;
    }
-   
-   GLint width=rect.size.width;
-   GLint height=rect.size.height;
+   [self _sizeGLSurface];
+}
+
+-(void)_remakeESRenderer {
+   CARenderer *renderer=[[CARenderer rendererWithGLESSize:_frame.size scale:_scale] retain];
+
+   if(renderer!=nil){
+    [renderer setGLESFlipped:YES];
+    [renderer setLayer:_layer];
+    [_renderer release];
+    _renderer=renderer;
+   }
+}
+
+-(CGFloat)scale {
+   return _scale;
+}
+
+-(void)setScale:(CGFloat)scale {
+   if(scale<1 || scale==_scale)
+    return;
+   _scale=scale;
+   if(_usesES)
+    [self _remakeESRenderer];
+   else
+    [self _sizeGLSurface];
+}
+
+-(void)_sizeGLSurface {
+   CGRect rect=_frame;
+   GLint width=(GLint)rect.size.width*_scale;
+   GLint height=(GLint)rect.size.height*_scale;
    
    GLint backingOrigin[2]={rect.origin.x,rect.origin.y};
    GLint backingSize[2]={width,height};
@@ -224,7 +246,7 @@ static void prepareLayerTree(CALayer *layer) {
    GLint width=_frame.size.width;
    GLint height=_frame.size.height;
    
-   glViewport(0,0,width,height);
+   glViewport(0,0,width*_scale,height*_scale);
    glMatrixMode(GL_PROJECTION);
    glLoadIdentity();
    // deep enough for nested sublayers, each a step nearer than its parent
@@ -330,7 +352,7 @@ static void releasePixels(void *info,const void *data,size_t size){
 }
 
 -(CGImageRef)createImage {
-   size_t width=_frame.size.width,height=_frame.size.height,row=width*4;
+   size_t width=(size_t)_frame.size.width*_scale,height=(size_t)_frame.size.height*_scale,row=width*4;
    uint8_t *flipped,*pixels;
 
    if(width==0 || height==0)

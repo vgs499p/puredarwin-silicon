@@ -1229,6 +1229,7 @@
             mesaAsahiArm64Build
             mesaGravityArm64Build
             mesaGravityNativeTools
+            gravityGlArm64Bundle
             neuwldMsmArm64Build
             neuswcMsmArm64Build
             argonMsmArm64Bundle
@@ -1312,7 +1313,7 @@
             kernelArm64S8000Build
             kernelArm64S8000DebugBuild
             kernelArm64T8103Build
-            kernelArm64T8103DebugBuild kernelArm64T8132DebugBuild
+            kernelArm64T8103DebugBuild kernelArm64T8132Build kernelArm64T8132DebugBuild
             kernelArm64Bcm2837Build
             kernelArm64Bcm2837DebugBuild
             kernelArm64Sun50iBuild
@@ -1974,17 +1975,18 @@
           # the M4's GPU for Mesa's asahi drivers, attaches with the pdgpu=4 boot-arg
           drmAsahiArm64Build = mkDrmKext [ "PDDRMasahi" "PDDRMDri" ] {
             pname = "puredarwin-drm-asahi-arm64";
-            src = drmKextSourceWith [ "PDDRMasahi" "PDDRMDri" ] [ "PDAppleAGX" ];
-            buildTargets = [ "PDDRMasahi.kext" "PDDRMDri.kext" ];
+            src = drmKextSourceWith [ "PDDRMasahi" "PDDRMDri" ] [ "PDAppleAGX" "IOGOPFramebuffer" ];
+            buildTargets = [ "PDDRMasahi.kext" "PDDRMDri.kext" "PDAGXFake.kext" ];
             enableUserspace = false;
             installUserland = false;
             installKernel = false;
             installKexts = true;
-            installKextNames = [ "PDDRMasahi.kext" "PDDRMDri.kext" ];
+            # the last is for QEMU: a GPU that draws nothing
+            installKextNames = [ "PDDRMasahi.kext" "PDDRMDri.kext" "PDAGXFake.kext" ];
             enableIOGraphicsFamily = true;
             puredarwinArch = "arm64";
             inherit arm64CrossToolchain;
-            extraCmakeFlags = [ "-DPD_DRMKMOD_DIR=${drmKmodSrc}" ];
+            extraCmakeFlags = [ "-DPD_DRMKMOD_DIR=${drmKmodSrc}" "-DPD_AGX_FAKE=ON" ];
             ninjaFlags = [ "-k" "0" ];
           };
           iographicsBuild = mkPureDarwinBuild {
@@ -2017,7 +2019,7 @@
             x13sDtb = dtbSc8280xpX13s;
             mesaDefaultBuild = mesaGpuBuild;
             inherit
-              utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64T8132DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build agxStartArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build drmAsahiArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
+              utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64T8132Build kernelArm64T8132DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build agxStartArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build drmAsahiArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
           };
           inherit (imageContents)
             fullBuild
@@ -2278,6 +2280,7 @@
             mesa-asahi-arm64 = mesaAsahiArm64Build;
             mesa-gravity-arm64 = mesaGravityArm64Build;
             mesa-gravity-tools-arm64 = mesaGravityNativeTools;
+            gravity-gl-arm64 = gravityGlArm64Bundle;
             neuswc-msm-arm64 = neuswcMsmArm64Build;
             argon-msm-arm64 = argonMsmArm64Bundle;
             foot-arm64 = footArm64Build;

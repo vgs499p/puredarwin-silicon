@@ -430,6 +430,7 @@ static NSBitmapImageRep *readPPM(NSString *path)
     pid_t pid;
     int status = 0;
     NSBitmapImageRep *full, *cut;
+    CGFloat scale;
     NSRect r;
 
     if (tool == nil) {
@@ -447,11 +448,16 @@ static NSBitmapImageRep *readPPM(NSString *path)
         return;
     }
 
-    r = NSIntersectionRect(NSIntegralRect([self captureRect]), NSMakeRect(0, 0, [full pixelsWide], [full pixelsHigh]));
+    // the area is in points, the frame in pixels
+    scale = MAX(1, [[NSScreen mainScreen] backingScaleFactor]);
+    r = [self captureRect];
+    r = NSMakeRect(NSMinX(r) * scale, NSMinY(r) * scale, NSWidth(r) * scale, NSHeight(r) * scale);
+    r = NSIntersectionRect(NSIntegralRect(r), NSMakeRect(0, 0, [full pixelsWide], [full pixelsHigh]));
     cut = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:NSWidth(r) pixelsHigh:NSHeight(r) bitsPerSample:8 samplesPerPixel:4
                                                     hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:NSWidth(r) * 4 bitsPerPixel:32] autorelease];
     for (int y = 0; y < NSHeight(r); y++)
         memcpy([cut bitmapData] + y * [cut bytesPerRow], [full bitmapData] + (NSUInteger)(y + NSMinY(r)) * [full bytesPerRow] + (NSUInteger)NSMinX(r) * 4, NSWidth(r) * 4);
+    [cut setSize:NSMakeSize(NSWidth(r) / scale, NSHeight(r) / scale)];
     [self saveRep:cut];
 }
 

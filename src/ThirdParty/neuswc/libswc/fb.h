@@ -42,6 +42,16 @@ void fb_set_damage(const struct pixman_region32 *damage);
 // marks where a frame's work starts, for ARGON_GFX_STATS
 void fb_frame_begin(void);
 
+#ifdef __PUREDARWIN__
+// a window's content, which a GPU renderer keeps. key is the window, region is in buffer pixels; no-ops on the CPU
+void fb_source_begin(const void *key);
+void fb_source_end(void);
+void fb_source_changed(const void *key, const struct pixman_region32 *region);
+void fb_source_gone(const void *key);
+// how long the next frame should wait, in ms: the display shows 60 a second, and says nothing about when
+int fb_frame_delay(void);
+#endif
+
 // a framebuffer mode: its id for the driver and its size
 struct fb_mode {
 	uint32_t id;
@@ -68,6 +78,12 @@ int framebuffer_acquire_back(int index);
 void framebuffer_cancel_back(int index);
 #endif
 bool framebuffer_flip(int index);
+#ifdef __PUREDARWIN__
+// the display's own memory from the GPU's driver, as a dma-buf and (until unmapped) for the CPU to look at; -1 if not
+int framebuffer_screen_dmabuf(const char *node, uint32_t *width, uint32_t *height, uint32_t *pitch, uint32_t *fourcc,
+                              const uint32_t **pixels);
+void framebuffer_screen_unmap(const uint32_t *pixels, uint32_t pitch, uint32_t height);
+#endif
 bool framebuffer_reattach(struct swc_fb *fb);
 // the displays past the first, each its own framebuffer, frames copied in on the cpu
 int framebuffer_extra_count(void);
@@ -83,5 +99,7 @@ bool framebuffer_extra_acquire_back(int i, int index);
 bool framebuffer_extra_flip(int i, int index);
 int framebuffer_modes(struct fb_mode *modes, int max);
 bool framebuffer_set_mode(struct swc_fb *fb, uint32_t mode_id);
+// SWC_SCALE=2 says the display is dense: a mode that is also there at half its size is drawn at 2x
+uint32_t fb_mode_scale(uint32_t width, uint32_t height);
 
 #endif

@@ -2,6 +2,7 @@
 #include "backend.h"
 
 #include "compositor.h"
+#include "scale.h"
 #include "drm.h"
 #include "internal.h"
 #include "swc.h"
@@ -160,6 +161,12 @@ decor_part_is_empty(const struct swc_decor_part *part)
 	       !part->stride;
 }
 
+static uint32_t
+decor_part_scale(const struct swc_decor_part *part)
+{
+	return part->scale > 1 ? part->scale : 1;
+}
+
 static bool
 decor_part_equal(const struct decor_part_buffer *owned,
                  const struct swc_decor_part *part)
@@ -171,8 +178,9 @@ decor_part_equal(const struct decor_part_buffer *owned,
 		       !owned->stride;
 	}
 
-	if (!owned->data || owned->width != part->width ||
-	    owned->height != part->height || owned->stride != part->stride) {
+	if (!owned->data || owned->data_scale != decor_part_scale(part) ||
+	    owned->width != buffer_points(part->width, owned->data_scale) ||
+	    owned->height != buffer_points(part->height, owned->data_scale) || owned->stride != part->stride) {
 		return false;
 	}
 
@@ -190,6 +198,54 @@ decor_parts_equal(struct compositor_view *view, const struct swc_decor_parts *pa
 	}
 
 	return true;
+}
+
+// the part's pixels once over, for the display's scale
+static bool
+draw_part_buffer(struct decor_part_buffer *part)
+{
+	const pixman_box32_t whole = { 0, 0, (int32_t)part->width, (int32_t)part->height };
+	/* DRM renderers only allow read support for their native buffers not pixman/shmbuffers */
+	struct wld_buffer *buffer = wld_create_buffer(swc.backend->context, part->width * swc.scale,
+	                                              part->height * swc.scale, WLD_FORMAT_ARGB8888, WLD_FLAG_MAP);
+
+	if (!buffer)
+		return false;
+	if (buffer->pitch < (size_t)part->width * swc.scale * 4 || !wld_map(buffer)) {
+		wld_buffer_unreference(buffer);
+		return false;
+	}
+	pixels_rescale(buffer->map, buffer->pitch, buffer->width, buffer->height, swc.scale, part->data, part->stride,
+	               part->pixel_width, part->pixel_height, part->data_scale, &whole);
+	wld_unmap(buffer);
+	if (part->buffer)
+		wld_buffer_unreference(part->buffer);
+	part->buffer = buffer;
+	part->for_scale = swc.scale;
+	return true;
+}
+
+static void
+drop_tiled_buffer(struct decor_part_buffer *part)
+{
+	if (part->tiled_buffer)
+		wld_buffer_unreference(part->tiled_buffer);
+	part->tiled_buffer = NULL;
+	part->tiled_width = part->tiled_height = 0;
+}
+
+void
+decor_view_rescale(struct compositor_view *view)
+{
+	for (uint32_t i = 0; i < DECOR_PART_COUNT; ++i) {
+		struct decor_part_buffer *part = &view->decor.parts[i];
+
+		if (!part->data || part->for_scale == swc.scale)
+			continue;
+		drop_tiled_buffer(part);
+		if (!draw_part_buffer(part))
+			ERROR("No memory to draw a window frame at the new scale\n");
+	}
 }
 
 static bool
@@ -214,8 +270,11 @@ copy_decor_part(struct decor_part_buffer *dst, const struct swc_decor_part *src)
 	}
 	memcpy(dst->data, src->data, size);
 
-	dst->width = src->width;
-	dst->height = src->height;
+	dst->data_scale = decor_part_scale(src);
+	dst->pixel_width = src->width;
+	dst->pixel_height = src->height;
+	dst->width = buffer_points(src->width, dst->data_scale);
+	dst->height = buffer_points(src->height, dst->data_scale);
 	dst->stride = src->stride;
 	dst->opaque = true;
 	for (uint32_t y = 0; y < src->height && dst->opaque; ++y) {
@@ -231,26 +290,11 @@ copy_decor_part(struct decor_part_buffer *dst, const struct swc_decor_part *src)
 			}
 		}
 	}
-	/* DRM renderers only allow read support for their native buffers not pixman/shmbuffers */
-	dst->buffer = wld_create_buffer(swc.backend->context, src->width, src->height,
-	                                WLD_FORMAT_ARGB8888, WLD_FLAG_MAP);
-	if (!dst->buffer) {
+	if (!draw_part_buffer(dst)) {
 		free(dst->data);
 		memset(dst, 0, sizeof(*dst));
 		return false;
 	}
-
-	if (dst->buffer->pitch < row_size || !wld_map(dst->buffer)) {
-		wld_buffer_unreference(dst->buffer);
-		free(dst->data);
-		memset(dst, 0, sizeof(*dst));
-		return false;
-	}
-	for (uint32_t y = 0; y < src->height; ++y) {
-		memcpy((uint8_t *)dst->buffer->map + (size_t)y * dst->buffer->pitch,
-		       (uint8_t *)dst->data + (size_t)y * src->stride, row_size);
-	}
-	wld_unmap(dst->buffer);
 
 	return true;
 }
@@ -305,7 +349,7 @@ get_tiled_decor_buffer(struct decor_part_buffer *part, uint32_t width,
                        uint32_t height)
 {
 	struct wld_buffer *buffer;
-	uint32_t buffer_width = width, buffer_height = height;
+	uint32_t buffer_width = width, buffer_height = height, part_width, part_height;
 	size_t row_size;
 
 	if (width == part->width && height == part->height) {
@@ -316,12 +360,7 @@ get_tiled_decor_buffer(struct decor_part_buffer *part, uint32_t width,
 		return part->tiled_buffer;
 	}
 
-	if (part->tiled_buffer) {
-		wld_buffer_unreference(part->tiled_buffer);
-		part->tiled_buffer = NULL;
-		part->tiled_width = 0;
-		part->tiled_height = 0;
-	}
+	drop_tiled_buffer(part);
 
 	if (width != part->width && width <= UINT32_MAX - 255) {
 		buffer_width = (width + 255) & ~255U;
@@ -330,31 +369,35 @@ get_tiled_decor_buffer(struct decor_part_buffer *part, uint32_t width,
 		buffer_height = (height + 255) & ~255U;
 	}
 
-	if (buffer_width > SIZE_MAX / 4) {
+	part_width = part->buffer->width;
+	part_height = part->buffer->height;
+	if (buffer_width > SIZE_MAX / 4 / swc.scale || !wld_map(part->buffer)) {
 		return NULL;
 	}
-	row_size = (size_t)buffer_width * 4;
-	buffer = wld_create_buffer(swc.backend->context, buffer_width, buffer_height,
+	row_size = (size_t)buffer_width * swc.scale * 4;
+	buffer = wld_create_buffer(swc.backend->context, buffer_width * swc.scale, buffer_height * swc.scale,
 	                           WLD_FORMAT_ARGB8888, WLD_FLAG_MAP);
 	if (!buffer || buffer->pitch < row_size || !wld_map(buffer)) {
 		if (buffer) {
 			wld_buffer_unreference(buffer);
 		}
+		wld_unmap(part->buffer);
 		return NULL;
 	}
 
-	for (uint32_t y = 0; y < buffer_height; ++y) {
+	for (uint32_t y = 0; y < buffer->height; ++y) {
 		uint8_t *dst = (uint8_t *)buffer->map + (size_t)y * buffer->pitch;
-		const uint8_t *src = (const uint8_t *)part->data +
-		                     (size_t)(y % part->height) * part->stride;
+		const uint8_t *src = (const uint8_t *)part->buffer->map +
+		                     (size_t)(y % part_height) * part->buffer->pitch;
 
-		for (uint32_t x = 0; x < buffer_width; x += part->width) {
-			uint32_t copy_width = MIN(part->width, buffer_width - x);
+		for (uint32_t x = 0; x < buffer->width; x += part_width) {
+			uint32_t copy_width = MIN(part_width, buffer->width - x);
 
 			memcpy(dst + (size_t)x * 4, src, (size_t)copy_width * 4);
 		}
 	}
 	wld_unmap(buffer);
+	wld_unmap(part->buffer);
 
 	part->tiled_buffer = buffer;
 	part->tiled_width = buffer_width;
@@ -388,10 +431,10 @@ draw_decor_part(struct wld_renderer *renderer,
 	pixman_region32_subtract(&region, &region, &view->clip);
 	pixman_region32_translate(&region, -x, -y);
 	if (part->opaque) {
-		wld_copy_region(renderer, buffer, x - target_geom->x,
+		paint_copy_region(renderer, buffer, x - target_geom->x,
 		                y - target_geom->y, &region);
 	} else {
-		wld_blend_region(renderer, buffer, x - target_geom->x,
+		paint_blend_region(renderer, buffer, x - target_geom->x,
 		                 y - target_geom->y, &region);
 	}
 
@@ -488,7 +531,7 @@ decor_repaint(struct wld_renderer *renderer,
 	if (!decor_parts_complete(view) && (view->decor.color >> 24) &&
 	    pixman_region32_not_empty(&decor_region)) {
 		pixman_region32_translate(&decor_region, -target_geom->x, -target_geom->y);
-		wld_fill_region(renderer, view->decor.color, &decor_region);
+		paint_fill_region(renderer, view->decor.color, &decor_region);
 		pixman_region32_translate(&decor_region, target_geom->x, target_geom->y);
 	}
 	pixman_region32_fini(&decor_region);
@@ -651,9 +694,9 @@ decor_repaint(struct wld_renderer *renderer,
 			}
 
 			wld_draw_text(renderer, font, text->color,
-			              glyph_x + text->offset_x - target_geom->x,
-			              y + (int32_t)font->ascent + text->offset_y -
-			                  target_geom->y,
+			              px(glyph_x + text->offset_x - target_geom->x),
+			              px(y + (int32_t)font->ascent + text->offset_y -
+			                 target_geom->y),
 			              title + glyph_offset, glyph_len, NULL);
 
 			glyph_offset += glyph_len;
@@ -688,8 +731,8 @@ decor_repaint(struct wld_renderer *renderer,
 	x += text->offset_x;
 	y += text->offset_y;
 
-	wld_draw_text(renderer, font, text->color, x - target_geom->x,
-	              y - target_geom->y, title, title_len, NULL);
+	wld_draw_text(renderer, font, text->color, px(x - target_geom->x),
+	              px(y - target_geom->y), title, title_len, NULL);
 }
 
 void

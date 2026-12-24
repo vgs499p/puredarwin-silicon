@@ -6,6 +6,7 @@
 #include "output.h"
 #include "pointer.h"
 #include "screen.h"
+#include "scale.h"
 #include "seat.h"
 #include "util.h"
 
@@ -18,6 +19,9 @@
 #include <wayland-server.h>
 #include <wld/pixman.h>
 #include <wld/wld.h>
+#ifdef __PUREDARWIN__
+#include <mach/mach.h>
+#endif
 #ifdef PD_VIRTIO_CURSOR
 #include <pd_virgl_shim.h>
 #endif
@@ -292,6 +296,9 @@ static struct {
 	bool flip;
 	pixman_region32_t pending[2];
 	struct wl_event_source *flip_retry;
+	// drawing into the memory the display shows, on a machine that has no other
+	bool screen, screen_tried;
+	struct timespec last_frame;
 } gpu;
 
 static int
@@ -499,7 +506,7 @@ gpu_fall_back(const char *why)
 		pixman_region32_fini(&gpu.pending[0]);
 		pixman_region32_fini(&gpu.pending[1]);
 	}
-	gpu.flip = false;
+	gpu.flip = gpu.screen = false;
 	extra_drop_flip_pairs();
 	wld_destroy_renderer(swc_fb.backend.renderer);
 	swc_fb.backend.renderer = pixman;
@@ -659,6 +666,22 @@ fb_create_extra_screens(struct wl_list *screens)
 	}
 }
 
+uint32_t
+fb_mode_scale(uint32_t width, uint32_t height)
+{
+	const char *wanted = getenv("SWC_SCALE");
+	struct fb_mode modes[64];
+	int count;
+
+	if (!wanted || strcmp(wanted, "2") || framebuffer_extra_count() > 0)
+		return 1;
+	count = framebuffer_modes(modes, 64);
+	for (int i = 0; i < count; i++)
+		if (modes[i].width * 2 == width && modes[i].height * 2 == height)
+			return 2;
+	return 1;
+}
+
 bool
 fb_create_screens(struct wl_list *screens)
 {
@@ -679,6 +702,9 @@ fb_create_screens(struct wl_list *screens)
 		mode_initialize_simple(&modes[0], swc_fb.width, swc_fb.height, 60000);
 		count = 1;
 	}
+	swc.scale = fb_mode_scale(swc_fb.width, swc_fb.height);
+	fprintf(stderr, "neuswc: %ux%u, %u pixel%s to a point\n", swc_fb.width, swc_fb.height, swc.scale,
+	        swc.scale > 1 ? "s" : "");
 	output = output_new_fb_modes(modes, count, current, framebuffer_name());
 	if (!output) {
 		return false;
@@ -754,6 +780,7 @@ fb_set_mode(uint32_t mode_id)
 		gpu.flip = false;
 		gpu_try_flip_pair();
 	}
+	gpu.screen = gpu.screen_tried = false;
 #endif
 	pixels = calloc(swc_fb.height, (size_t)swc_fb.width * sizeof(*pixels));
 	if (!pixels)
@@ -761,6 +788,7 @@ fb_set_mode(uint32_t mode_id)
 	free(swc_fb.pixels);
 	swc_fb.pixels = pixels;
 	swc_fb.pitch = (size_t)swc_fb.width * sizeof(*swc_fb.pixels);
+	swc.scale = fb_mode_scale(swc_fb.width, swc_fb.height);
 	return true;
 }
 
@@ -797,6 +825,60 @@ cpu_us(const struct rusage *u)
 	return (double)(u->ru_utime.tv_sec + u->ru_stime.tv_sec) * 1e6 + u->ru_utime.tv_usec + u->ru_stime.tv_usec;
 }
 
+#ifdef __PUREDARWIN__
+// which threads the time between two reports went to, the three busiest
+static void
+threads_report(unsigned long frames)
+{
+	static struct { uint64_t id, nanos; } before[64];
+	struct { uint64_t id, nanos, used; char name[MAXTHREADNAMESIZE]; } now[64];
+	thread_act_array_t threads;
+	mach_msg_type_number_t count = 0;
+	int n = 0;
+
+	if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
+		return;
+	for (mach_msg_type_number_t i = 0; i < count; i++) {
+		thread_identifier_info_data_t id;
+		thread_extended_info_data_t more;
+		mach_msg_type_number_t id_count = THREAD_IDENTIFIER_INFO_COUNT, more_count = THREAD_EXTENDED_INFO_COUNT;
+
+		if (n < 64 && thread_info(threads[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&id, &id_count) == KERN_SUCCESS &&
+		    thread_info(threads[i], THREAD_EXTENDED_INFO, (thread_info_t)&more, &more_count) == KERN_SUCCESS) {
+			now[n].id = id.thread_id;
+			now[n].nanos = now[n].used = more.pth_user_time + more.pth_system_time;
+			for (int k = 0; k < 64; k++)
+				if (before[k].id == id.thread_id)
+					now[n].used = now[n].nanos - before[k].nanos;
+			strlcpy(now[n].name, more.pth_name[0] ? more.pth_name : "unnamed", sizeof(now[n].name));
+			n++;
+		}
+		mach_port_deallocate(mach_task_self(), threads[i]);
+	}
+	vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(*threads));
+	memset(before, 0, sizeof(before));
+	for (int i = 0; i < n; i++) {
+		before[i].id = now[i].id;
+		before[i].nanos = now[i].nanos;
+	}
+	if (!frames)
+		return;
+	fprintf(stderr, "ARGON-FB threads");
+	for (int k = 0; k < 3; k++) {
+		int most = 0;
+
+		for (int i = 1; i < n; i++)
+			if (now[i].used > now[most].used)
+				most = i;
+		if (n == 0 || now[most].used == 0)
+			break;
+		fprintf(stderr, "%s %s %.1f us", k ? "," : "", now[most].name, (double)now[most].used / 1000.0 / (double)frames);
+		now[most].used = 0;
+	}
+	fprintf(stderr, " per frame\n");
+}
+#endif
+
 static void
 fb_stats_add(unsigned long long pixels, const struct timespec *start)
 {
@@ -821,7 +903,7 @@ fb_stats_add(unsigned long long pixels, const struct timespec *start)
 	getrusage(RUSAGE_SELF, &usage);
 	// frame cpu is the compositor thread from repaint to presented, process cpu all of neuswc over the window
 #ifdef __PUREDARWIN__
-	const char *path = gpu.flip ? "gles-flip" : gpu.active ? "gles" : "cpu";
+	const char *path = gpu.flip ? "gles-flip" : gpu.screen ? "gles-screen" : gpu.active ? "gles" : "cpu";
 #else
 	const char *path = "cpu";
 #endif
@@ -830,6 +912,16 @@ fb_stats_add(unsigned long long pixels, const struct timespec *start)
 	        fb_stats.presents ? (double)fb_stats.nanos / 1000.0 / (double)fb_stats.presents : 0.0,
 	        fb_stats.presents ? (double)fb_stats.frame_cpu_nanos / 1000.0 / (double)fb_stats.presents : 0.0,
 	        fb_stats.presents ? (cpu_us(&usage) - cpu_us(&fb_stats.usage)) / (double)fb_stats.presents : 0.0);
+#ifdef __PUREDARWIN__
+	if (gpu.active && fb_stats.presents) {
+		struct wld_gl_work work = wld_gl_take_work(swc_fb.backend.renderer);
+
+		fprintf(stderr, "ARGON-FB gpu sent %llu Kpx in %.1f us, waited %.1f us per frame\n",
+		        (unsigned long long)(work.uploaded / 1000), (double)work.upload_nanos / 1000.0 / (double)fb_stats.presents,
+		        (double)work.finish_nanos / 1000.0 / (double)fb_stats.presents);
+	}
+	threads_report(fb_stats.presents);
+#endif
 	fb_stats.usage = usage;
 	fb_stats.presents = 0;
 	fb_stats.pixels = fb_stats.nanos = fb_stats.frame_cpu_nanos = 0;
@@ -908,6 +1000,114 @@ gpu_try_flip_pair(void)
 	pixman_region32_init_rect(&gpu.pending[0], 0, 0, swc_fb.width, swc_fb.height);
 	pixman_region32_init_rect(&gpu.pending[1], 0, 0, swc_fb.width, swc_fb.height);
 	fprintf(stderr, "neuswc: compositing straight into the display's flip pair\n");
+}
+
+// whether what the GPU drew is in the memory the CPU sees: a GPU that may not write there says nothing
+static bool
+gpu_screen_shows(struct wld_buffer *buffer, struct wld_buffer *cursor, int32_t cursor_x, int32_t cursor_y,
+                 const uint32_t *shown, uint32_t pitch, uint32_t fourcc)
+{
+	const bool deep = fourcc == 0x30335258; // XR30
+	int wrong = 0, seen = 0;
+
+	if (wld_gl_present_damage(swc_fb.backend.renderer, buffer, cursor, cursor_x, cursor_y, NULL, swc_fb.pixels,
+	                          swc_fb.pitch) == WLD_GL_PRESENT_FAILED)
+		return false;
+	for (uint32_t y = 8; y < swc_fb.height; y += swc_fb.height / 24)
+		for (uint32_t x = 8; x < swc_fb.width; x += swc_fb.width / 32) {
+			uint32_t want = *(uint32_t *)((uint8_t *)swc_fb.pixels + (size_t)y * swc_fb.pitch + (size_t)x * 4);
+			uint32_t got = *(const uint32_t *)((const uint8_t *)shown + (size_t)y * pitch + (size_t)x * 4);
+			bool same = true;
+
+			for (int c = 0; c < 3; c++) {
+				int a = (want >> (8 * c)) & 255;
+				int b = deep ? ((got >> (10 * c)) & 1023) >> 2 : (got >> (8 * c)) & 255;
+
+				same = same && abs(a - b) <= 1;
+			}
+			seen++;
+			wrong += !same;
+		}
+	if (wrong)
+		fprintf(stderr, "neuswc: %d of %d pixels on screen are not what the GPU drew\n", wrong, seen);
+	return wrong * 20 <= seen;
+}
+
+// the memory the display shows, imported from the GPU's driver, and the first frame in it. ARGON_GFX_SCREEN=0 leaves
+// it alone
+static bool
+gpu_try_screen(struct wld_buffer *buffer, struct wld_buffer *cursor, int32_t cursor_x, int32_t cursor_y)
+{
+	const char *node = wld_gl_renderer_render_node(swc_fb.backend.renderer), *wanted = getenv("ARGON_GFX_SCREEN");
+	uint32_t width, height, pitch, fourcc;
+	const uint32_t *shown;
+	int fd;
+
+	gpu.screen_tried = true;
+	if (!node || gpu.vtest || framebuffer_extra_count() > 0 || (wanted && !strcmp(wanted, "0")))
+		return false;
+	fd = framebuffer_screen_dmabuf(node, &width, &height, &pitch, &fourcc, &shown);
+	if (fd < 0)
+		return false;
+	gpu.screen = width == swc_fb.width && height == swc_fb.height && width == buffer->width &&
+	             height == buffer->height &&
+	             wld_gl_set_screen_dmabuf(swc_fb.backend.renderer, fd, width, height, pitch, fourcc);
+	close(fd);
+	if (!gpu.screen)
+		fprintf(stderr, "neuswc: the GPU cannot draw into the %ux%u screen (pitch %u fourcc %x)\n", width, height, pitch,
+		        fourcc);
+	else if (wld_gl_present_screen(swc_fb.backend.renderer, buffer, cursor, cursor_x, cursor_y, NULL) ==
+	             WLD_GL_PRESENT_FAILED ||
+	         (shown && !gpu_screen_shows(buffer, cursor, cursor_x, cursor_y, shown, pitch, fourcc))) {
+		fprintf(stderr, "neuswc: what the GPU draws does not reach the screen\n");
+		wld_gl_set_screen_dmabuf(swc_fb.backend.renderer, -1, 0, 0, 0, 0);
+		gpu.screen = false;
+	} else
+		fprintf(stderr, "neuswc: drawing straight to the %ux%u screen (pitch %u fourcc %x)%s\n", width, height, pitch, fourcc,
+		        shown ? ", and it arrives" : "");
+	framebuffer_screen_unmap(shown, pitch, height);
+	return gpu.screen;
+}
+
+void
+fb_source_begin(const void *key)
+{
+	if (gpu.active)
+		wld_gl_set_source(swc_fb.backend.renderer, key);
+}
+
+void
+fb_source_end(void)
+{
+	if (gpu.active)
+		wld_gl_set_source(swc_fb.backend.renderer, NULL);
+}
+
+void
+fb_source_changed(const void *key, const struct pixman_region32 *region)
+{
+	if (gpu.active)
+		wld_gl_source_changed(swc_fb.backend.renderer, key, region);
+}
+
+void
+fb_source_gone(const void *key)
+{
+	if (gpu.active)
+		wld_gl_source_gone(swc_fb.backend.renderer, key);
+}
+
+int
+fb_frame_delay(void)
+{
+	struct timespec now;
+	int64_t since;
+
+	if (!gpu.screen)
+		return 0;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	since = (int64_t)(now.tv_sec - gpu.last_frame.tv_sec) * 1000 + (now.tv_nsec - gpu.last_frame.tv_nsec) / 1000000;
+	return since >= 0 && since < 16 ? (int)(16 - since) : 0;
 }
 
 // the driver relit the display by itself (a hotplug) with new scanout buffers, so map and import those
@@ -1053,6 +1253,23 @@ gpu_present(struct wld_buffer *buffer, struct wld_buffer *cursor, int32_t cursor
 		        e->x1, e->y1, e->x2, e->y2, whole ? " whole" : "");
 	}
 
+	if (!gpu.screen_tried && gpu_try_screen(buffer, cursor, cursor_x, cursor_y))
+		whole = true;
+	if (gpu.screen) {
+		// of these the display shows the newest, without waiting for its refresh
+		result = WLD_GL_PRESENT_ON_GPU;
+		clock_gettime(CLOCK_MONOTONIC, &gpu.last_frame);
+		if (pixman_region32_not_empty(&damage))
+			result = wld_gl_present_screen(swc_fb.backend.renderer, buffer, cursor, cursor_x, cursor_y,
+			                               whole ? NULL : &damage);
+		const pixman_box32_t *e = pixman_region32_extents(&damage);
+
+		fb_stats_add((unsigned long long)(e->x2 - e->x1) * (e->y2 - e->y1), start);
+		pixman_region32_fini(&damage);
+		if (result == WLD_GL_PRESENT_FAILED)
+			gpu_fall_back("screen");
+		return true;
+	}
 	if (!gpu.direct_tried && !gpu_read_back_only())
 		gpu_try_flip_pair();
 	if (gpu.flip) {
@@ -1241,8 +1458,8 @@ fb_present_extra(int i, struct wld_buffer *buffer, int32_t origin_x, int32_t ori
 		return false;
 	if (pointer && pointer->cursor.view.buffer) {
 		cursor = pointer->cursor.buffer;
-		cursor_x = pointer->cursor.view.geometry.x - origin_x;
-		cursor_y = pointer->cursor.view.geometry.y - origin_y;
+		cursor_x = px(pointer->cursor.view.geometry.x - origin_x);
+		cursor_y = px(pointer->cursor.view.geometry.y - origin_y);
 	}
 	width = buffer->width < extra[i].width ? buffer->width : extra[i].width;
 	height = buffer->height < extra[i].height ? buffer->height : extra[i].height;
@@ -1319,8 +1536,8 @@ fb_present(struct wld_buffer *buffer, int32_t origin_x, int32_t origin_y)
 		if (!buffer) return false;
 		if (pointer && pointer->cursor.view.buffer) {
 			cursor = pointer->cursor.buffer;
-			cursor_x = pointer->cursor.view.geometry.x - origin_x;
-			cursor_y = pointer->cursor.view.geometry.y - origin_y;
+			cursor_x = px(pointer->cursor.view.geometry.x - origin_x);
+			cursor_y = px(pointer->cursor.view.geometry.y - origin_y);
 		#if defined(PD_VIRTIO_CURSOR) || defined(ENABLE_DARWIN_FB)
 			if (fb_hardware_cursor_active())
 				cursor = NULL;
@@ -1335,8 +1552,8 @@ fb_present(struct wld_buffer *buffer, int32_t origin_x, int32_t origin_y)
 	}
 	if (pointer && pointer->cursor.view.buffer) {
 		cursor = pointer->cursor.buffer;
-		cursor_x = pointer->cursor.view.geometry.x - origin_x;
-		cursor_y = pointer->cursor.view.geometry.y - origin_y;
+		cursor_x = px(pointer->cursor.view.geometry.x - origin_x);
+		cursor_y = px(pointer->cursor.view.geometry.y - origin_y);
 	#if defined(PD_VIRTIO_CURSOR) || defined(ENABLE_DARWIN_FB)
 		if (fb_hardware_cursor_active())
 			cursor = NULL;

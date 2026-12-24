@@ -92,6 +92,11 @@ static char resizeBandKey;
 #import "O2Context_builtin_FT.h"
 #import <AppKit/NSInterfaceTheme.h>
 
+// NSView.m: the window's buffer has another number of pixels per point
+@interface NSView (PDBackingScale)
+- (void)_windowScaleChanged;
+@end
+
 // the title bar and toolbar height of a full size window, NSThemeFrame.m
 @interface NSThemeFrame (PDSheetPlacement)
 -(CGFloat)_titlebarHeight;
@@ -538,7 +543,9 @@ static NSScreen *PDScreenForFrame(NSRect frame) {
 
         int depth = [_display depth] / 8;
         // whole pixels, truncated as the window server does, or a fractional width shears every row
-        int pixelsWide = (int)_frame.size.width, pixelsHigh = (int)_frame.size.height;
+        // and at the scale the window server made the buffer with
+        _bufferScale = MAX(1, _windowServerWindowScale((int)_number));
+        int pixelsWide = (int)_frame.size.width * _bufferScale, pixelsHigh = (int)_frame.size.height * _bufferScale;
         bufsize = (size_t)depth * pixelsWide * pixelsHigh;
 #if defined(__EMSCRIPTEN__)
         // in a page the window server is this process, its buffer is drawn into directly
@@ -580,6 +587,9 @@ static NSScreen *PDScreenForFrame(NSRect frame) {
                 bitsPerComponent:8 bytesPerRow:4*pixelsWide colorSpace:colorSpace
                 bitmapInfo:kO2BitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst];
         _context = [[O2WindowContextClass([O2Context_builtin_FT class]) alloc] initWithSurface:surface flipped:NO];
+        // everything is drawn in points, under every transform a view sets
+        if(_bufferScale > 1)
+            O2ContextSetBaseCTM(_context, O2AffineTransformMakeScale(_bufferScale, _bufferScale));
         {
             static BOOL resetHandlerSet;
 
@@ -1818,11 +1828,29 @@ static char titlebarBandKey;
    return 1.0;
 }
 
-// device pixels per point: the screen's, or 1 off screen
+// device pixels per point: the backing store's, or the screen's before there is one
 -(CGFloat)backingScaleFactor {
+   if(_bufferScale>0)
+    return _bufferScale;
+
    NSScreen *screen=[self screen];
 
    return screen!=nil ? [screen backingScaleFactor] : 1.0;
+}
+
+// the display went to another scale: a new backing store, and everything drawn again
+-(void)_screenScaleChanged {
+   int old=_bufferScale;
+
+   if(old==0 || old==_windowServerScale())
+    return;
+   [self invalidateContextsWithNewSize:_frame.size forceRebuild:YES];
+   if(_bufferScale==old)
+    return;
+   [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeBackingPropertiesNotification object:self
+      userInfo:[NSDictionary dictionaryWithObject:[NSNumber numberWithDouble:old] forKey:@"NSBackingPropertyOldScaleFactorKey"]];
+   [_backgroundView _windowScaleChanged];
+   [_backgroundView setNeedsDisplay:YES];
 }
 
 -(NSResponder *)firstResponder {
@@ -2487,7 +2515,8 @@ static NSSelectionDirection pdKeyViewDirection=NSDirectSelection;
 // buffer rows run top down, window coordinates bottom up, one pixel of slack for antialiasing
 -(void)_fillFlushDamage:(struct wsRPCWindow *)flush {
    static int fullOnly=-1;
-   int width=(int)_frame.size.width,height=(int)_frame.size.height;
+   int scale=MAX(1,_bufferScale);
+   int width=(int)_frame.size.width*scale,height=(int)_frame.size.height*scale;
 
    if(fullOnly<0)
     fullOnly=getenv("ARGON_DAMAGE_FULL")!=NULL;
@@ -2501,10 +2530,10 @@ static NSSelectionDirection pdKeyViewDirection=NSDirectSelection;
    else if(NSIsEmptyRect(_damage))
     flush->damageW=flush->damageH=0;
    else {
-    int x0=MAX(0,(int)floor(NSMinX(_damage))-1);
-    int x1=MIN(width,(int)ceil(NSMaxX(_damage))+1);
-    int y0=MAX(0,height-(int)ceil(NSMaxY(_damage))-1);
-    int y1=MIN(height,height-(int)floor(NSMinY(_damage))+1);
+    int x0=MAX(0,(int)floor(NSMinX(_damage)*scale)-1);
+    int x1=MIN(width,(int)ceil(NSMaxX(_damage)*scale)+1);
+    int y0=MAX(0,height-(int)ceil(NSMaxY(_damage)*scale)-1);
+    int y1=MIN(height,height-(int)floor(NSMinY(_damage)*scale)+1);
 
     flush->damageX=x0;
     flush->damageY=y0;
@@ -2546,7 +2575,7 @@ static int windowServerDMABufIdle(int windowID,unsigned long long bufferID){
             [self _fillFlushDamage:&flush];
             // a window drawn on the GPU is shown from its GPU buffer, nothing is read back
             attempted=O2WindowContextPrepareDMABuf((O2ContextRef)_context,&buffer,&bufferID);
-            BOOL zeroCopy=attempted && _windowServerPresentDMABuf(_number,buffer.fd,(int)_frame.size.width,(int)_frame.size.height,buffer.stride,
+            BOOL zeroCopy=attempted && _windowServerPresentDMABuf(_number,buffer.fd,(int)_frame.size.width*MAX(1,_bufferScale),(int)_frame.size.height*MAX(1,_bufferScale),buffer.stride,
                   buffer.fourcc,buffer.modifier,bufferID,flush.damageX,flush.damageY,flush.damageW,flush.damageH);
 
             // a window that cannot go to the compositor from the GPU, where reading back is slow, is drawn by the CPU from now on
@@ -2564,8 +2593,8 @@ static int windowServerDMABufIdle(int windowID,unsigned long long bufferID){
             if(attempted){
                 // the window server may have shown a GPU buffer before, it gets the whole window now
                 flush.damageX=flush.damageY=0;
-                flush.damageW=(int)_frame.size.width;
-                flush.damageH=(int)_frame.size.height;
+                flush.damageW=(int)_frame.size.width*MAX(1,_bufferScale);
+                flush.damageH=(int)_frame.size.height*MAX(1,_bufferScale);
             }
 
             /* The drawing landed in the shared buffer; the window server has to
@@ -3052,7 +3081,6 @@ void PDViewControllersAppear(NSView *view, BOOL appear, BOOL recurse);
      break;
 
     case NSMouseMoved:{
-      [NSCursor _pdPointerMoved];
       int edges=[self _resizeEdgesAtPoint:[event locationInWindow]];
 
       // over the resize band the edge shape shows, leaving it, cursor rects decide again
@@ -3078,7 +3106,6 @@ void PDViewControllersAppear(NSView *view, BOOL appear, BOOL recurse);
      break;
 
     case NSLeftMouseDragged:
-     [NSCursor _pdPointerMoved];
      [[_backgroundView hitTest:_mouseDownLocationInWindow] mouseDragged:event];
      break;
 

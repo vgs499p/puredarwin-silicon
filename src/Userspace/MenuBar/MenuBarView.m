@@ -443,7 +443,9 @@ static NSInteger lookoutScore(NSString *name, NSString *query)
 
 static NSImage *loadImage(NSString *name)
 {
-    NSString *path = [[NSBundle mainBundle] pathForResource:name ofType:@"png"];
+    // the tints are made from the file's pixels, so the sharp version alone serves every display
+    NSString *path = [[NSBundle mainBundle] pathForResource:[name stringByAppendingString:@"@2x"] ofType:@"png"]
+        ?: [[NSBundle mainBundle] pathForResource:name ofType:@"png"];
 
     return path ? [[NSImage alloc] initWithContentsOfFile:path] : nil;
 }

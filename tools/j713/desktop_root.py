@@ -2,12 +2,16 @@
 """Makes the M4 Air's desktop root from PureDarwin's released arm64 X13s image.
 
     desktop_root.py x13s.img desktop.img [--add HOST_FILE:/path/in/root ...]
+    desktop_root.py --update root.img new-root.img [--tree BUILT_PACKAGE ...] [--add HOST_FILE:/path/in/root ...]
 
 Building the desktop here would mean building LLVM and Mesa, and the release already has the whole arm64
 userland. This takes the root file system out of the unpacked release image, removes what this Mac cannot use
 or the partition has no room for, and sets the desktop to draw on the CPU. The result goes to
 `pdm4.py root --ramdisk desktop.img`. Files are removed inside the ext4 image, so owners and modes stay as
 released. Only the two image files named are opened; no disk is.
+
+--update starts from a root this made earlier: nothing is removed, and the files of the packages named (what
+`nix build` left, laid out as in the root) replace the ones there. Headers and static libraries stay out.
 
 Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
 """
@@ -34,7 +38,9 @@ DROP = """
 # files that go by name: static libraries, and the commands of what went above
 DROP_RE = re.compile(r"\.a$|^/usr/bin/(wine|clang|msiexec|regedit|regsvr32|notepad)[^/]*$|/Headers/.*\.h$|"
                      r"/PrivateHeaders/.*\.h$")
-NEUSWC_ENV = 'NEUSWC_ENV="ARGON_GFX=cpu"\nNEUSWC_LOG=/var/log/neuswc.log\n'
+NEUSWC_ENV = ('NEUSWC_ENV="ARGON_GFX=cpu SWC_SCALE=2"\nNEUSWC_LOG=/var/log/neuswc.log\n'
+              # pd-gpu's choice of the GPU for the desktop
+              '[ -r /etc/pd-gpu.env ] && . /etc/pd-gpu.env\n')
 ZPROFILE = """# j713 bring-up: show the system on the console at the first login
 if [[ $TTY == /dev/console && ! -e /tmp/.pd-fastfetch-shown ]]; then
   : > /tmp/.pd-fastfetch-shown
@@ -105,12 +111,192 @@ def dropped(path):
     return any(path == d or path.startswith(d + "/") for d in DROP) or bool(DROP_RE.search(path))
 
 
+def package_files(package):
+    """What a built package puts in the root: ([(host file, path)], [(link text, path)])."""
+    files, links = [], []
+    # os.walk finds nothing in a folder that is not there, and says nothing either
+    if not os.path.isdir(package) or not os.listdir(package):
+        sys.exit(f"{package} is missing or empty")
+    for folder, below, names in os.walk(package):
+        for name in names + [d for d in below if os.path.islink(os.path.join(folder, d))]:
+            host = os.path.join(folder, name)
+            path = "/" + os.path.relpath(host, package)
+            if dropped(path) or path.startswith("/nix-support/") or "/pkgconfig/" in path:
+                continue
+            if not os.path.islink(host):
+                files.append((host, path))
+            elif os.readlink(host).startswith("/nix/"):
+                files.append((os.path.realpath(host), path))
+            else:
+                links.append((os.readlink(host), path))
+    return files, links
+
+
+def real_path(path, tree, links):
+    """path with the folders that are links in the root followed, as debugfs writes only to real ones"""
+    done, todo, hops = "", [x for x in path.split("/") if x], 0
+    while todo:
+        here = done + "/" + todo.pop(0)
+        if todo and tree.get(here, ("",))[0].startswith("12") and hops < 20:
+            to = links(here)
+            hops += 1
+            todo = [x for x in to.split("/") if x] + todo
+            done = "" if to.startswith("/") else done
+        elif here.endswith("/.."):
+            done = done.rsplit("/", 1)[0]
+        elif not here.endswith("/."):
+            done = here
+    return done
+
+
+def load_paths(data):
+    """The libraries and run paths a 64-bit Mach-O file names, or nothing for another kind of file."""
+    if data[:4] != b"\xcf\xfa\xed\xfe":
+        return []
+    found, at = [], 32
+    for _ in range(struct.unpack_from("<I", data, 16)[0]):
+        cmd, size = struct.unpack_from("<II", data, at)
+        # LC_LOAD_DYLIB, LC_ID_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_RPATH
+        if cmd & 0x7fffffff in (0xc, 0xd, 0x18, 0x1f, 0x1c):
+            name = data[at + struct.unpack_from("<I", data, at + 8)[0]:at + size].split(b"\0")[0].decode()
+            found.append((cmd & 0x7fffffff, name))
+        at += size
+    return found
+
+
+def for_the_root(host, path, tmp, have):
+    """The file to write for `host`: a library built on a Mac can name others by their /nix/store path, which
+    PureDarwin does not have, so those become the root's own /lib or /usr/lib."""
+    data = pathlib.Path(host).read_bytes()
+    change = []
+    for cmd, name in load_paths(data):
+        if not name.startswith("/nix/store/"):
+            continue
+        if cmd == 0x1c:
+            change += ["-delete_rpath", name]
+            continue
+        base = os.path.basename(name)
+        to = next((f"{d}/{base}" for d in ("/lib", "/usr/lib") if f"{d}/{base}" in have), None)
+        if cmd == 0xd:
+            to = path
+        if not to:
+            sys.exit(f"{path} needs {name}, and the root has no {base}")
+        change += ["-id", to] if cmd == 0xd else ["-change", name, to]
+    if not change:
+        return host
+    copy = os.path.join(tmp, "changed-" + path.strip("/").replace("/", "-"))
+    pathlib.Path(copy).write_bytes(data)
+    os.chmod(copy, 0o755)
+    subprocess.run(["install_name_tool", *change, copy], check=True, stderr=subprocess.DEVNULL)
+    subprocess.run(["codesign", "-f", "-s", "-", "--preserve-metadata=entitlements,identifier", copy], check=True,
+                   stderr=subprocess.DEVNULL)
+    if any(name.startswith("/nix/store/") for _, name in load_paths(pathlib.Path(copy).read_bytes())):
+        sys.exit(f"{path} still names a file in /nix/store")
+    os.chmod(copy, 0o755 if os.access(host, os.X_OK) else 0o644)
+    return copy
+
+
+def update(args):
+    """A copy of an earlier root with the packages' files in it."""
+    if args.output.exists() and args.output.samefile(args.release):
+        sys.exit("the new root needs a name of its own")
+    subprocess.run(["cp", "-c", str(args.release), str(args.output)], check=True)
+    os.chmod(args.output, 0o644)
+    root = Root(args.output)
+    root.tool("e2fsck", "-f", "-y", root.image, ok=(0, 1))
+    before = root.tree()
+
+    known = {}
+
+    def link_text(path):
+        if path not in known:
+            found = re.search(r'Fast link dest: "(.*)"', root.debugfs([f'stat "{path}"']))
+            known[path] = found.group(1) if found else root.debugfs([f'cat "{path}"']).split("\n", 1)[1].strip()
+        return known[path]
+
+    files, links = [], []
+    for package in args.tree:
+        more = package_files(os.path.realpath(package))
+        files += more[0]
+        links += more[1]
+    files += [tuple(a.split(":", 1)) for a in args.add]
+    with tempfile.TemporaryDirectory() as tmp:
+        env = os.path.join(tmp, "env")
+        pathlib.Path(env).write_text(NEUSWC_ENV)
+        files.append((env, "/etc/neuswc.env"))
+        files = {real_path(path, before, link_text): host for host, path in files}
+        links = {real_path(path, before, link_text): to for to, path in links}
+        libraries = {f"{d}/{os.path.basename(q)}" for d in ("/lib", "/usr/lib") for q in {*before, *files, *links}
+                     if os.path.dirname(q) == os.path.dirname(real_path(d + "/x", before, link_text))}
+        fixed = {path: for_the_root(host, path, tmp, libraries) for path, host in files.items()}
+        for path in sorted(path for path in files if fixed[path] != files[path]):
+            print("  library paths set in", path)
+        files = fixed
+
+        commands, have = [], set(before)
+        for path in sorted({*files, *links}):
+            folder, missing = os.path.dirname(path), []
+            while folder != "/" and folder not in have:
+                missing.append(folder)
+                folder = os.path.dirname(folder)
+            for d in reversed(missing):
+                have.add(d)
+                commands += [f'mkdir "{d}"', f'sif "{d}" mode 040755', f'sif "{d}" uid 0', f'sif "{d}" gid 0']
+        same = 0
+        for path, to in sorted(links.items()):
+            if path in before:
+                if before[path][0].startswith("12") and link_text(path) == to:
+                    same += 1
+                    continue
+                if before[path][0].startswith("04"):
+                    sys.exit(f"{path} is a folder in the root and a link in the package")
+                commands.append(f'rm "{path}"')
+            commands.append(f'symlink "{path}" "{to}"')
+        for path, host in sorted(files.items()):
+            mode = before.get(path, ("",))[0]
+            if mode.startswith("04"):
+                sys.exit(f"{path} is a folder in the root and a file in the package")
+            if mode:
+                commands.append(f'rm "{path}"')
+            # what was there keeps its mode, set-user-id programs included
+            mode = "0" + mode if mode.startswith("10") else "0100755" if os.access(host, os.X_OK) else "0100644"
+            commands += [f'write "{host}" "{path}"', f'sif "{path}" mode {mode}', f'sif "{path}" uid 0',
+                         f'sif "{path}" gid 0']
+        said = root.debugfs(commands, write=True)
+        for word in ("No space", "not found", "error"):
+            if word in said:
+                sys.exit("\n".join(x for x in said.splitlines() if word in x)[:2000])
+        root.tool("e2fsck", "-f", "-n", root.image)
+
+        after = root.tree()
+        lost = [q for q in before if q not in after]
+        if lost:
+            sys.exit(f"the update lost {lost[:5]}")
+        with tempfile.TemporaryDirectory() as out:
+            back = [(path, host, os.path.join(out, str(i))) for i, (path, host) in enumerate(sorted(files.items()))]
+            root.debugfs([f'dump "{path}" "{copy}"' for path, _, copy in back])
+            for path, host, copy in back:
+                if pathlib.Path(copy).read_bytes() != pathlib.Path(host).read_bytes():
+                    sys.exit(f"{path} was not written")
+    print(f"{args.output}: {sum(p in before for p in files)} files replaced, "
+          f"{sum(p not in before for p in files)} new, {len(links) - same} links set, "
+          f"{len(before)} entries now {len(after)}")
+    for path in sorted(p for p in files if p not in before):
+        print("  new", path)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("release", type=pathlib.Path)
     p.add_argument("output", type=pathlib.Path)
     p.add_argument("--add", action="append", default=[], metavar="HOST:ROOT")
+    p.add_argument("--update", action="store_true", help="the first image is a root made earlier")
+    p.add_argument("--tree", action="append", default=[], metavar="PACKAGE", help="with --update")
     args = p.parse_args()
+    if args.update:
+        return update(args)
+    if args.tree:
+        p.error("--tree goes with --update")
 
     offset, size = root_partition(args.release)
     with open(args.release, "rb") as src, open(args.output, "wb") as dst:

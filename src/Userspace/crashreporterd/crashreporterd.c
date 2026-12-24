@@ -36,7 +36,8 @@
 #define CI_CRASHED_THREADID 0x81A
 #define CI_EXCEPTION_TYPE 0x838
 
-#define MSGID_RAISE 2405
+// mach_exception_raise_identity_protected in mach_exc.defs
+#define MSGID_RAISE_PROTECTED 2408
 
 struct crashinfo {
 	int pid, ppid, uid, cputype, etype;
@@ -51,9 +52,9 @@ struct crashinfo {
 struct exc_request {
 	mach_msg_header_t head;
 	mach_msg_body_t body;
-	mach_msg_port_descriptor_t thread;
-	mach_msg_port_descriptor_t task;
+	mach_msg_port_descriptor_t token;
 	NDR_record_t ndr;
+	uint64_t thread_id;
 	exception_type_t exception;
 	mach_msg_type_number_t code_count;
 	int64_t code[2];
@@ -657,15 +658,16 @@ claim_corpses(mach_port_t port)
 	mach_port_t host = mach_host_self(), priv = MACH_PORT_NULL;
 	kern_return_t kr;
 
+	// the kernel kills a process that asks for the task's own ports here, the protected kind sends a token
 	kr = host_set_exception_ports(host, EXC_MASK_CORPSE_NOTIFY, port,
-	    EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES, THREAD_STATE_NONE);
+	    EXCEPTION_IDENTITY_PROTECTED | MACH_EXCEPTION_CODES, THREAD_STATE_NONE);
 	if (kr == KERN_SUCCESS)
 		return kr;
 
 	// a host port without privilege, ask for the privileged one
 	if (host_get_host_priv_port(host, &priv) == KERN_SUCCESS) {
 		kr = host_set_exception_ports(priv, EXC_MASK_CORPSE_NOTIFY, port,
-		    EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES, THREAD_STATE_NONE);
+		    EXCEPTION_IDENTITY_PROTECTED | MACH_EXCEPTION_CODES, THREAD_STATE_NONE);
 	}
 
 	return kr;
@@ -702,7 +704,7 @@ main(int argc, char **argv)
 	for (;;) {
 		struct exc_reply rep;
 		struct exc_request *rq = &msg.req;
-		mach_port_t task = MACH_PORT_NULL, thread = MACH_PORT_NULL;
+		mach_port_t task = MACH_PORT_NULL, token = MACH_PORT_NULL;
 		int type = 0;
 
 		kr = mach_msg(&rq->head, MACH_RCV_MSG | MACH_RCV_LARGE, 0, sizeof(msg), port,
@@ -715,9 +717,15 @@ main(int argc, char **argv)
 		if (kr != KERN_SUCCESS)
 			continue;
 
-		if (rq->head.msgh_id == MSGID_RAISE && (rq->head.msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
-		    rq->body.msgh_descriptor_count == 2) {
-			task = rq->task.name, thread = rq->thread.name, type = rq->exception;
+		if (rq->head.msgh_id == MSGID_RAISE_PROTECTED && (rq->head.msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
+		    rq->body.msgh_descriptor_count == 1) {
+			token = rq->token.name, type = rq->exception;
+			// the corpse goes away with the answer unless its port is held by then
+			kr = task_identity_token_get_task_port(token, TASK_FLAVOR_CONTROL, &task);
+			if (kr != KERN_SUCCESS) {
+				fprintf(stderr, "crashreporterd: no task for a corpse: %s (%d)\n", mach_error_string(kr), kr);
+				task = MACH_PORT_NULL;
+			}
 		}
 
 		// the kernel thread waits on this, answer before the work
@@ -734,8 +742,8 @@ main(int argc, char **argv)
 		if (task && type == EXC_CORPSE_NOTIFY)
 			report(task, type);
 
-		if (MACH_PORT_VALID(thread))
-			mach_port_deallocate(mach_task_self(), thread);
+		if (MACH_PORT_VALID(token))
+			mach_port_deallocate(mach_task_self(), token);
 		if (MACH_PORT_VALID(task))
 			mach_port_deallocate(mach_task_self(), task);
 	}

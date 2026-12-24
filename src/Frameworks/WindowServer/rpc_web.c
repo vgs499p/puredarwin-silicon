@@ -629,6 +629,12 @@ kern_return_t _windowServerRPC(void *data, size_t len, void *reply, int *replyLe
     return KERN_SUCCESS;
 }
 
+// one pixel is one point here
+int _windowServerScale(void) { return 1; }
+int _windowServerWindowScale(int windowID) { (void)windowID; return 1; }
+void _windowServerSetSurfaceScale(void *surface, int scale) { (void)surface; (void)scale; }
+void _windowServerSetPresenterScale(void *presenter, int scale) { (void)presenter; (void)scale; }
+
 int _windowServerActivateWindow(int windowID)
 {
     struct wsWindow *w = windowForID(windowID);
@@ -676,6 +682,11 @@ void _windowServerSetCursorImage(const void *argb, int width, int height, int ho
 void _windowServerSetCursorHidden(int hidden)
 {
     wsWebSetCursor(hidden ? "none" : "default");
+}
+
+void _windowServerSetCursorHiddenUntilMoved(int hidden)
+{
+    (void)hidden;
 }
 
 // the clipboard inside the page: what this app offers, read back through its own send handler

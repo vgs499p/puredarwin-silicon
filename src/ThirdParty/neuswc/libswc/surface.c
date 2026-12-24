@@ -26,6 +26,7 @@
 #include "internal.h"
 #include "output.h"
 #include "region.h"
+#include "scale.h"
 #include "screen.h"
 #include "subsurface.h"
 #include "util.h"
@@ -65,6 +66,7 @@ state_initialize(struct surface_state *state)
 	state->buffer = NULL;
 	/*layer-shell rejects surfaces with a pre-existing buffer */
 	state->buffer_resource = NULL;
+	state->buffer_scale = 1;
 	state->buffer_destroy_listener.notify = &handle_buffer_destroy;
 
 	pixman_region32_init(&state->damage);
@@ -247,17 +249,20 @@ set_input_region(struct wl_client *client, struct wl_resource *resource,
 }
 
 static inline void
-trim_region(pixman_region32_t *region, struct wld_buffer *buffer)
+trim_region(pixman_region32_t *region, struct wld_buffer *buffer, uint32_t scale)
 {
 	pixman_region32_intersect_rect(region, region, 0, 0,
-	                               buffer ? buffer->width : 0,
-	                               buffer ? buffer->height : 0);
+	                               buffer ? buffer_points(buffer->width, scale) : 0,
+	                               buffer ? buffer_points(buffer->height, scale) : 0);
 }
 
 static void
 surface_apply_pending(struct surface *surface, bool flush_children)
 {
 	struct wld_buffer *buffer;
+	bool rescaled = surface->state.buffer_scale != surface->pending.state.buffer_scale;
+
+	surface->state.buffer_scale = surface->pending.state.buffer_scale;
 
 	/* Attach */
 	if (surface->pending.commit & SURFACE_COMMIT_ATTACH) {
@@ -274,6 +279,10 @@ surface_apply_pending(struct surface *surface, bool flush_children)
 
 	/* Damage */
 	if (surface->pending.commit & SURFACE_COMMIT_DAMAGE) {
+		region_scale(&surface->pending.buffer_damage, &surface->pending.buffer_damage, 1,
+		             surface->state.buffer_scale);
+		pixman_region32_union(&surface->state.damage, &surface->state.damage, &surface->pending.buffer_damage);
+		pixman_region32_clear(&surface->pending.buffer_damage);
 		pixman_region32_union(&surface->state.damage, &surface->state.damage,
 		                      &surface->pending.state.damage);
 		pixman_region32_clear(&surface->pending.state.damage);
@@ -305,11 +314,11 @@ surface_apply_pending(struct surface *surface, bool flush_children)
 		wl_list_init(&surface->pending.state.frame_callbacks);
 	}
 
-	trim_region(&surface->state.damage, buffer);
-	trim_region(&surface->state.opaque, buffer);
+	trim_region(&surface->state.damage, buffer, surface->state.buffer_scale);
+	trim_region(&surface->state.opaque, buffer, surface->state.buffer_scale);
 
 	if (surface->view) {
-		if (surface->pending.commit & SURFACE_COMMIT_ATTACH) {
+		if ((surface->pending.commit & SURFACE_COMMIT_ATTACH) || rescaled) {
 			view_attach(surface->view, buffer);
 		}
 		view_update(surface->view);
@@ -368,20 +377,28 @@ set_buffer_transform(struct wl_client *client, struct wl_resource *surface,
 }
 
 static void
-set_buffer_scale(struct wl_client *client, struct wl_resource *surface,
+set_buffer_scale(struct wl_client *client, struct wl_resource *resource,
                  int32_t scale)
 {
-	if (scale != 1) {
-		wl_resource_post_error(surface, WL_SURFACE_ERROR_INVALID_SCALE,
-		                       "buffer scale not supported");
+	struct surface *surface = wl_resource_get_user_data(resource);
+
+	// a display is never denser than twice, so nothing asks for more
+	if (scale != 1 && scale != 2) {
+		wl_resource_post_error(resource, WL_SURFACE_ERROR_INVALID_SCALE,
+		                       "buffer scale %" PRId32 " not supported", scale);
+		return;
 	}
+	surface->pending.state.buffer_scale = (uint32_t)scale;
 }
 
 static void
-damage_buffer(struct wl_client *client, struct wl_resource *surface, int32_t x,
+damage_buffer(struct wl_client *client, struct wl_resource *resource, int32_t x,
               int32_t y, int32_t w, int32_t h)
 {
-	damage(client, surface, x, y, w, h);
+	struct surface *surface = wl_resource_get_user_data(resource);
+
+	surface->pending.commit |= SURFACE_COMMIT_DAMAGE;
+	pixman_region32_union_rect(&surface->pending.buffer_damage, &surface->pending.buffer_damage, x, y, w, h);
 }
 
 static const struct wl_surface_interface surface_impl = {
@@ -404,6 +421,7 @@ surface_destroy(struct wl_resource *resource)
 
 	state_finalize(&surface->state);
 	state_finalize(&surface->pending.state);
+	pixman_region32_fini(&surface->pending.buffer_damage);
 
 	if (surface->view) {
 		wl_list_remove(&surface->view_handler.link);
@@ -458,6 +476,7 @@ surface_new(struct wl_client *client, uint32_t version, uint32_t id)
 
 	state_initialize(&surface->state);
 	state_initialize(&surface->pending.state);
+	pixman_region32_init(&surface->pending.buffer_damage);
 
 	return surface;
 

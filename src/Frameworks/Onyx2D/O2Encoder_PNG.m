@@ -25,6 +25,23 @@ static void o2png_write_data(png_structp png_ptr, png_bytep data, png_size_t len
 	O2DataConsumerPutBytes(self->_consumer,data,length);
 }
 
+// a PNG's colours are not multiplied by their alpha. data is libpng's own copy of the row
+static void o2png_unpremultiply(png_structp png_ptr, png_row_infop row_info, png_bytep data)
+{
+	const int alpha = *(const int *)png_get_user_transform_ptr(png_ptr);
+
+	for (png_uint_32 x = 0; x < row_info->width; x++, data += 4) {
+		const unsigned a = data[alpha];
+
+		if (a == 0 || a == 255)
+			continue;
+		for (int i = 0; i < 4; i++) {
+			if (i != alpha)
+				data[i] = MIN((data[i] * 255 + a / 2) / a, 255);
+		}
+	}
+}
+
 void O2PNGEncoderWriteImage(O2PNGEncoderRef self,O2ImageRef image,CFDictionaryRef props) 
 {
 	// Note: only encoding 32 bits RGBA images have been tested
@@ -99,6 +116,15 @@ void O2PNGEncoderWriteImage(O2PNGEncoderRef self,O2ImageRef image,CFDictionaryRe
 			  (O2ImageGetBitmapInfo(image) & kO2BitmapAlphaInfoMask) == kO2ImageAlphaPremultipliedLast))
 		png_set_swap_alpha(png_ptr);
 	
+	// which byte of a pixel in memory is its alpha
+	const O2BitmapInfo alphaInfo = O2ImageGetBitmapInfo(image) & kO2BitmapAlphaInfoMask;
+	int alphaByte = (alphaInfo == kO2ImageAlphaPremultipliedFirst) == little ? 3 : 0;
+	if ((alphaInfo == kO2ImageAlphaPremultipliedFirst || alphaInfo == kO2ImageAlphaPremultipliedLast) &&
+		O2ImageGetBitsPerPixel(image) == 32 && O2ImageGetBitsPerComponent(image) == 8) {
+		png_set_user_transform_info(png_ptr, &alphaByte, 0, 0);
+		png_set_write_user_transform_fn(png_ptr, o2png_unpremultiply);
+	}
+
 	switch (O2ImageGetBitmapInfo(image) & kO2BitmapByteOrderMask) {
 		case kO2BitmapByteOrder16Little:
 			bit_depth = 4;

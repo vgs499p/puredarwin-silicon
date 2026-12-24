@@ -20,6 +20,8 @@ unsigned CAGLESTargetTexture(CAGLESTarget *target);
 int CAGLESTargetRead(CAGLESTarget *target,void *rgba);
 
 // the picture's top row is the first row of the texture and of a read, as the rows of a window's pixels run
+// pixels per unit of the drawing coordinates, 1 until set
+void CAGLESTargetSetScale(CAGLESTarget *target,int scale);
 void CAGLESTargetSetFlipped(CAGLESTarget *target,int flipped);
 
 // puts back the GL state the walk changed, after each frame

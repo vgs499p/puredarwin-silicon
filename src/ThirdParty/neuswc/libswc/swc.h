@@ -481,6 +481,8 @@ struct swc_decor_part {
 	uint32_t width, height;
 	uint32_t stride;
 	const void *data;
+	/* how many of its pixels make a point, 0 is 1 */
+	uint32_t scale;
 };
 
 /**

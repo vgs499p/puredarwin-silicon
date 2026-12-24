@@ -133,8 +133,12 @@ set_frame(struct wl_client *client, struct wl_resource *resource, uint32_t id, s
 	// the strip is the top left part, as wide as the window, the decor copies the pixels
 	memset(&parts, 0, sizeof(parts));
 	memset(&decor, 0, sizeof(decor));
+	// a decorator that draws for a dense display hands over twice the rows it names
+	const uint32_t scale = buffer->height == 2 * height ? 2 : 1;
+
+	parts.top_left.scale = scale;
 	parts.top_left.width = buffer->width;
-	parts.top_left.height = height;
+	parts.top_left.height = height * scale;
 	parts.top_left.stride = buffer->pitch;
 	parts.top_left.data = buffer->map;
 	decor.top = height;

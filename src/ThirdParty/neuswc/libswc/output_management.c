@@ -116,7 +116,7 @@ send_head_state(struct om_head *head)
 		zwlr_output_head_v1_send_current_mode(head->resource, current);
 	zwlr_output_head_v1_send_position(head->resource, screen->base.geometry.x, screen->base.geometry.y);
 	zwlr_output_head_v1_send_transform(head->resource, WL_OUTPUT_TRANSFORM_NORMAL);
-	zwlr_output_head_v1_send_scale(head->resource, wl_fixed_from_int(1));
+	zwlr_output_head_v1_send_scale(head->resource, wl_fixed_from_int((int)swc.scale));
 }
 
 static void

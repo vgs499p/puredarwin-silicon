@@ -248,6 +248,31 @@ static uint32_t dataWord(CFTypeRef data)
     return v;
 }
 
+// a GPU that is part of the chip has no PCI device: the M4's driver names itself
+static NSString *builtInGraphics(void)
+{
+    io_service_t gpu = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("PDAppleAGX"));
+    CFTypeRef model, cores;
+    NSString *result = nil;
+    int count = 0;
+
+    if (gpu == IO_OBJECT_NULL)
+        return nil;
+    model = IORegistryEntryCreateCFProperty(gpu, CFSTR("model"), kCFAllocatorDefault, 0);
+    cores = IORegistryEntryCreateCFProperty(gpu, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0);
+    if (cores != NULL && CFGetTypeID(cores) == CFNumberGetTypeID())
+        CFNumberGetValue(cores, kCFNumberIntType, &count);
+    if (model != NULL && CFGetTypeID(model) == CFStringGetTypeID())
+        result = count > 0 ? [NSString stringWithFormat:NSLocalizedString(@"%1$d-core %2$@", @""), count, (NSString *)model] :
+            [[(NSString *)model copy] autorelease];
+    if (model != NULL)
+        CFRelease(model);
+    if (cores != NULL)
+        CFRelease(cores);
+    IOObjectRelease(gpu);
+    return result;
+}
+
 // the first PCI display controller, by its model string or else its vendor
 static NSString *graphics(void)
 {
@@ -289,6 +314,8 @@ static NSString *graphics(void)
         IOObjectRelease(dev);
     }
     IOObjectRelease(iter);
+    if (result == nil)
+        result = builtInGraphics();
     return result != nil ? result : NSLocalizedString(@"Unknown", @"");
 }
 

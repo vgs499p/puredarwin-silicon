@@ -9,6 +9,7 @@
 #include <WindowServer/rpc.h>
 #include <wayland-client.h>
 #include <wayland-cursor.h>
+#include "cursor_shapes.h"
 #include "xdg-shell-client-protocol.h"
 #include "alpha-modifier-v1-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
@@ -48,6 +49,8 @@ struct wsFrame {
     void *pixels;
     size_t size;
     int w, h;
+    // pixels per point
+    int scale;
     int busy;
     // the part of this frame older than the backing store, as x0,y0,x1,y1, empty when x0>=x1
     int staleX0, staleY0, staleX1, staleY1;
@@ -82,6 +85,8 @@ struct wsWindow {
     void *pixels;
     size_t pixelsSize;
     int pixelsW, pixelsH;
+    // pixels per point of that store, and the scale last told to the compositor for the surface (0 for never)
+    int pixelScale, surfaceScale;
     int shmFd;
     struct wsFrame frames[WS_FRAMES];
     struct wsFrame *front;
@@ -91,6 +96,7 @@ struct wsWindow {
         uint64_t id;
         // set when presented, cleared by the compositor's release
         int busy;
+        int scale;
         unsigned long used;
     } dma[3];
     int dmaCurrent;
@@ -221,6 +227,8 @@ struct wsOutput {
     // CoreGraphics' id: 1 for the main display at 0,0, the others count up from 2 and are never reused
     uint32_t displayID;
     int x, y, width, height;
+    // the current mode in pixels, width and height above are points
+    int pixelWidth, pixelHeight;
     int subpixel, scale;
     // the first done came, before it the output is only half described
     int announced;
@@ -247,14 +255,19 @@ static const struct xdg_wm_base_listener wmBaseListener = {
 
 static void relayoutLayerWindows(void);
 
+// pixels per point windows are drawn at, 1 until the main display said otherwise
+static int screenScale(void) {
+    return ws.outputScale == 2 && ws.compositor != NULL && wl_compositor_get_version(ws.compositor) >= 3 ? 2 : 1;
+}
+
 static void outputMode(void *data, struct wl_output *proxy, uint32_t flags,
                        int32_t width, int32_t height, int32_t refresh) {
     struct wsOutput *output = data;
 
     if (flags & WL_OUTPUT_MODE_CURRENT) {
         pthread_mutex_lock(&ws.outputsLock);
-        output->width = width;
-        output->height = height;
+        output->pixelWidth = width;
+        output->pixelHeight = height;
         pthread_mutex_unlock(&ws.outputsLock);
     }
 }
@@ -286,8 +299,12 @@ static void outputScale(void *data, struct wl_output *proxy, int32_t factor) {
 static void outputDone(void *data, struct wl_output *proxy) {
     struct wsOutput *output = data;
 
-    if (output->width <= 0 || output->height <= 0)
+    if (output->pixelWidth <= 0 || output->pixelHeight <= 0)
         return;
+    pthread_mutex_lock(&ws.outputsLock);
+    output->width = output->pixelWidth / (output->scale > 0 ? output->scale : 1);
+    output->height = output->pixelHeight / (output->scale > 0 ? output->scale : 1);
+    pthread_mutex_unlock(&ws.outputsLock);
     output->announced = 1;
     if (output->x == 0 && output->y == 0) {
         int resized = ws.screenW > 0 && (ws.screenW != output->width || ws.screenH != output->height);
@@ -1294,9 +1311,11 @@ static void windowShmPath(int windowID, char *out, size_t outSize) {
 /* Backing store sized to the frame, ARGB8888 - which is what AppKit's
  * O2Surface writes (premultiplied-first, host byte order). */
 static int windowCreateBuffer(struct wsWindow *window) {
-    int width = (int)window->w;
-    int height = (int)window->h;
+    int scale = screenScale();
+    int width = (int)window->w * scale;
+    int height = (int)window->h * scale;
 
+    window->pixelScale = scale;
     if (width <= 0 || height <= 0) {
         return 0;
     }
@@ -1486,6 +1505,16 @@ static void gfxStatsAdd(size_t copied, size_t damaged, size_t area, const struct
     gfxStats.since = now;
 }
 
+// how many buffer pixels make a point, taken up with the next commit
+static void windowSetScale(struct wsWindow *window, int scale) {
+    if (scale < 1)
+        scale = 1;
+    if (window->surfaceScale == scale || (window->surfaceScale == 0 && scale == 1))
+        return;
+    wl_surface_set_buffer_scale(window->surface, scale);
+    window->surfaceScale = scale;
+}
+
 static void windowAttachBuffer(struct wsWindow *window, struct wl_buffer *buffer) {
     wl_surface_attach(window->surface, buffer, 0, 0);
     window->hasAttachedBuffer = buffer != NULL;
@@ -1508,7 +1537,7 @@ static int windowPresentDamage(struct wsWindow *window, int dx, int dy, int dw, 
         return 0;
     }
 
-    int w = window->pixelsW, h = window->pixelsH;
+    int w = window->pixelsW, h = window->pixelsH, scale = window->pixelScale;
     int x0 = dx < 0 ? 0 : dx, y0 = dy < 0 ? 0 : dy;
     int x1 = dx + dw > w ? w : dx + dw, y1 = dy + dh > h ? h : dy + dh;
 
@@ -1613,7 +1642,9 @@ static int windowPresentDamage(struct wsWindow *window, int dx, int dy, int dw, 
     pthread_mutex_unlock(&ws.pixelsLock);
 
     window->front = frame;
+    frame->scale = scale;
     window->dmaActive = 0;
+    windowSetScale(window, scale);
     windowAttachBuffer(window, frame->buffer);
     if (x0 < x1)
         wl_surface_damage_buffer(window->surface, x0, y0, x1 - x0, y1 - y0);
@@ -1628,6 +1659,7 @@ static int windowPresent(struct wsWindow *window) {
 // puts the last presented frame back on the surface, unless the window is meant to be unmapped
 static int windowShowFront(struct wsWindow *window) {
     if (window->dmaActive && window->dma[window->dmaCurrent].buffer != NULL && window->state != MINIMIZED && window->state != HIDDEN && window->acked) {
+        windowSetScale(window, window->dma[window->dmaCurrent].scale);
         windowAttachBuffer(window, window->dma[window->dmaCurrent].buffer);
         wl_surface_damage_buffer(window->surface, 0, 0, INT32_MAX, INT32_MAX);
         return 1;
@@ -1638,6 +1670,7 @@ static int windowShowFront(struct wsWindow *window) {
     pthread_mutex_lock(&ws.queueLock);
     window->front->busy = 1;
     pthread_mutex_unlock(&ws.queueLock);
+    windowSetScale(window, window->front->scale);
     windowAttachBuffer(window, window->front->buffer);
     wl_surface_damage(window->surface, 0, 0, window->front->w, window->front->h);
     return 1;
@@ -1736,13 +1769,23 @@ static struct {
     struct wl_surface *surface;
     struct wl_buffer *buffer;
     int hotX, hotY;
+    // pixels per point of the buffer, and what the surface was last told
+    int scale, surfaceScale;
     int hidden;
+    // hidden by typing, until the pointer moves
+    int hiddenUntilMoved;
     uint32_t enterSerial;
     int inside;
+    // the theme's size in points
+    int size;
     // an image cursor's own buffer, which the theme does not own
     struct wl_buffer *imageBuffer;
     void *imagePixels;
     size_t imageSize;
+    // the shapes drawn here, and their scale
+    struct wl_buffer *shapes[PD_CURSOR_SHAPES];
+    int shapeHotX[PD_CURSOR_SHAPES], shapeHotY[PD_CURSOR_SHAPES];
+    int shapesScale;
 } cursor = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 // xcursor names for each NSCursor, in order of preference, the last ones are in libwayland-cursor's built-in set
@@ -1779,12 +1822,16 @@ static const char *const cursorNames[][5] = {
 static void cursorApplyLocked(void) {
     if (ws.pointer == NULL || !cursor.inside)
         return;
-    if (cursor.hidden || cursor.buffer == NULL) {
+    if (cursor.hidden || cursor.hiddenUntilMoved || cursor.buffer == NULL) {
         wl_pointer_set_cursor(ws.pointer, cursor.enterSerial, NULL, 0, 0);
         return;
     }
     if (cursor.surface == NULL)
         cursor.surface = wl_compositor_create_surface(ws.compositor);
+    if (cursor.scale > 0 && cursor.scale != (cursor.surfaceScale > 0 ? cursor.surfaceScale : 1)) {
+        wl_surface_set_buffer_scale(cursor.surface, cursor.scale);
+        cursor.surfaceScale = cursor.scale;
+    }
     wl_surface_attach(cursor.surface, cursor.buffer, 0, 0);
     wl_surface_damage(cursor.surface, 0, 0, INT32_MAX, INT32_MAX);
     wl_surface_commit(cursor.surface);
@@ -1794,7 +1841,8 @@ static void cursorApplyLocked(void) {
 static struct wl_cursor *cursorLookup(const char *name) {
     if (cursor.theme == NULL) {
         const char *size = getenv("XCURSOR_SIZE");
-        cursor.theme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), (size != NULL && atoi(size) > 0) ? atoi(size) : 24, ws.shm);
+        cursor.size = (size != NULL && atoi(size) > 0) ? atoi(size) : 24;
+        cursor.theme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), cursor.size * screenScale(), ws.shm);
         if (cursor.theme == NULL)
             return NULL;
     }
@@ -1819,8 +1867,83 @@ static int cursorUseLocked(struct wl_cursor *shape) {
 
     struct wl_cursor_image *image = shape->images[0];
     cursor.buffer = wl_cursor_image_get_buffer(image);
-    cursor.hotX = (int)image->hotspot_x;
-    cursor.hotY = (int)image->hotspot_y;
+    // a theme without the size asked for gives its nearest, which may be the plain one
+    cursor.scale = 1;
+    if (screenScale() == 2 && image->width % 2 == 0 && image->height % 2 == 0 && (int)image->width * 2 > cursor.size * 3)
+        cursor.scale = 2;
+    cursor.hotX = (int)image->hotspot_x / cursor.scale;
+    cursor.hotY = (int)image->hotspot_y / cursor.scale;
+    return 1;
+}
+
+// memory for an image that the compositor reads too, NULL without. The caller unmaps it
+static struct wl_buffer *cursorBuffer(int width, int height, void **pixels) {
+    size_t size = (size_t)width * 4 * (size_t)height;
+    struct wl_buffer *buffer = NULL;
+    char name[32];
+    int fd;
+
+    snprintf(name, sizeof(name), "/wsc.%u", (unsigned)getpid());
+    fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0)
+        return NULL;
+    shm_unlink(name);
+    if (ftruncate(fd, (off_t)size) == 0) {
+        *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (*pixels != MAP_FAILED) {
+            struct wl_shm_pool *pool = wl_shm_create_pool(ws.shm, fd, (int32_t)size);
+
+            buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_ARGB8888);
+            wl_shm_pool_destroy(pool);
+            if (buffer == NULL)
+                munmap(*pixels, size);
+        }
+    }
+    close(fd);
+    return buffer;
+}
+
+// the system's own shape for an NSCursor or xcursor name, unless the user picked a theme
+static int cursorUseShapeLocked(const char *name) {
+    const int scale = screenScale(), side = PD_CURSOR_POINTS * scale;
+    int shape = pd_cursor_named(name);
+
+    if (getenv("XCURSOR_THEME") != NULL)
+        return 0;
+    for (size_t i = 0; shape < 0 && i < sizeof(cursorNames) / sizeof(cursorNames[0]); i++) {
+        if (strcmp(cursorNames[i][0], name) != 0)
+            continue;
+        for (int j = 1; shape < 0 && j < 5 && cursorNames[i][j] != NULL; j++)
+            shape = pd_cursor_named(cursorNames[i][j]);
+    }
+    if (shape < 0)
+        return 0;
+    if (cursor.shapesScale != scale) {
+        for (int i = 0; i < PD_CURSOR_SHAPES; i++) {
+            if (cursor.shapes[i] == NULL)
+                continue;
+            if (cursor.buffer == cursor.shapes[i])
+                cursor.buffer = NULL;
+            wl_buffer_destroy(cursor.shapes[i]);
+            cursor.shapes[i] = NULL;
+        }
+        cursor.shapesScale = scale;
+    }
+    if (cursor.shapes[shape] == NULL) {
+        int32_t x, y;
+        void *pixels;
+
+        if ((cursor.shapes[shape] = cursorBuffer(side, side, &pixels)) == NULL)
+            return 0;
+        pd_cursor_draw(shape, (uint32_t)scale, pixels, &x, &y);
+        munmap(pixels, (size_t)side * (size_t)side * 4);
+        cursor.shapeHotX[shape] = x;
+        cursor.shapeHotY[shape] = y;
+    }
+    cursor.buffer = cursor.shapes[shape];
+    cursor.scale = scale;
+    cursor.hotX = cursor.shapeHotX[shape];
+    cursor.hotY = cursor.shapeHotY[shape];
     return 1;
 }
 
@@ -1831,11 +1954,19 @@ void _windowServerSetCursorNamed(const char *name) {
     if (!ensureConnected())
         return;
     pthread_mutex_lock(&cursor.lock);
+    was = cursor.buffer;
+    if (cursorUseShapeLocked(name != NULL ? name : "arrowCursor")) {
+        if (cursor.buffer != was) {
+            cursorApplyLocked();
+            wl_display_flush(ws.display);
+        }
+        pthread_mutex_unlock(&cursor.lock);
+        return;
+    }
     shape = cursorLookup(name != NULL ? name : "arrowCursor");
     if (shape == NULL && name != NULL)
         shape = cursorLookup("arrowCursor");
     // AppKit sets the cursor on every move, only a change goes to the compositor
-    was = cursor.buffer;
     if (cursorUseLocked(shape) && cursor.buffer != was) {
         cursorApplyLocked();
         wl_display_flush(ws.display);
@@ -1846,8 +1977,6 @@ void _windowServerSetCursorNamed(const char *name) {
 // argb is premultiplied ARGB8888 in host order, the layout Wayland's shm format names
 void _windowServerSetCursorImage(const void *argb, int width, int height, int hotX, int hotY) {
     size_t size = (size_t)width * 4 * (size_t)height;
-    char name[32];
-    int fd;
 
     if (!ensureConnected() || argb == NULL || width <= 0 || height <= 0)
         return;
@@ -1860,26 +1989,13 @@ void _windowServerSetCursorImage(const void *argb, int width, int height, int ho
         cursor.imageBuffer = NULL;
     }
 
-    snprintf(name, sizeof(name), "/wsc.%u", (unsigned)getpid());
-    fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd >= 0) {
-        shm_unlink(name);
-        if (ftruncate(fd, (off_t)size) == 0) {
-            cursor.imagePixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            if (cursor.imagePixels != MAP_FAILED) {
-                struct wl_shm_pool *pool = wl_shm_create_pool(ws.shm, fd, (int32_t)size);
-
-                memcpy(cursor.imagePixels, argb, size);
-                cursor.imageBuffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4,
-                                                               WL_SHM_FORMAT_ARGB8888);
-                cursor.imageSize = size;
-                wl_shm_pool_destroy(pool);
-            }
-        }
-        close(fd);
+    if ((cursor.imageBuffer = cursorBuffer(width, height, &cursor.imagePixels)) != NULL) {
+        memcpy(cursor.imagePixels, argb, size);
+        cursor.imageSize = size;
     }
     if (cursor.imageBuffer != NULL) {
         cursor.buffer = cursor.imageBuffer;
+        cursor.scale = 1;
         cursor.hotX = hotX;
         cursor.hotY = hotY;
         cursorApplyLocked();
@@ -1908,6 +2024,19 @@ static void cursorAdjustHidden(int delta) {
 
 void _windowServerSetCursorHidden(int hidden) {
     cursorAdjustHidden(hidden ? 1 : -1);
+}
+
+void _windowServerSetCursorHiddenUntilMoved(int hidden) {
+    if (!ensureConnected())
+        return;
+    pthread_mutex_lock(&cursor.lock);
+    // a typing app asks on every key
+    if (cursor.hiddenUntilMoved != (hidden != 0)) {
+        cursor.hiddenUntilMoved = hidden != 0;
+        cursorApplyLocked();
+        wl_display_flush(ws.display);
+    }
+    pthread_mutex_unlock(&cursor.lock);
 }
 
 static void pointerProviderHide(bool hide) {
@@ -2078,7 +2207,8 @@ static void pointerEnter(void *data, struct wl_pointer *pointer, uint32_t serial
     pthread_mutex_lock(&cursor.lock);
     cursor.enterSerial = serial;
     cursor.inside = 1;
-    if (cursor.buffer == NULL)
+    cursor.hiddenUntilMoved = 0;
+    if (cursor.buffer == NULL && !cursorUseShapeLocked("arrowCursor"))
         cursorUseLocked(cursorLookup("arrowCursor"));
     cursorApplyLocked();
     pthread_mutex_unlock(&cursor.lock);
@@ -2147,6 +2277,13 @@ static void pointerMotion(void *data, struct wl_pointer *pointer, uint32_t time,
     // where kCGGetMouseLocation finds the pointer, in the same screen space as the events
     ws.lastMouseX = (int)(newX + (window != NULL ? window->x : 0));
     ws.lastMouseY = (int)(window != NULL ? window->y + window->h - newY : newY);
+    pthread_mutex_lock(&cursor.lock);
+    if (cursor.hiddenUntilMoved) {
+        cursor.hiddenUntilMoved = 0;
+        cursorApplyLocked();
+        wl_display_flush(ws.display);
+    }
+    pthread_mutex_unlock(&cursor.lock);
     queuePush(&event);
 }
 
@@ -3248,7 +3385,8 @@ static kern_return_t windowModifyState(struct wsRPCWindow *msg) {
     // a buffer that does not match the frame is replaced too, the app maps it by what it sees here
     if (msg->w > 0 && msg->h > 0 &&
         (msg->w != window->w || msg->h != window->h ||
-         window->pixelsW != (int)msg->w || window->pixelsH != (int)msg->h)) {
+         window->pixelScale != screenScale() ||
+         window->pixelsW != (int)msg->w * window->pixelScale || window->pixelsH != (int)msg->h * window->pixelScale)) {
         window->w = msg->w;
         window->h = msg->h;
 
@@ -3901,6 +4039,29 @@ void _windowServerDestroySubsurface(void *surface, void *subsurface) {
 }
 
 
+int _windowServerScale(void) {
+    return ensureConnected() ? screenScale() : 1;
+}
+
+int _windowServerWindowScale(int windowID) {
+    struct wsWindow *window = windowForID(windowID);
+
+    return window != NULL && window->pixelScale > 0 ? window->pixelScale : _windowServerScale();
+}
+
+void _windowServerSetSurfaceScale(void *surface, int scale) {
+    if (surface == NULL || scale < 1 || !ensureConnected() || wl_compositor_get_version(ws.compositor) < 3)
+        return;
+    wl_surface_set_buffer_scale(surface, scale);
+}
+
+void _windowServerSetPresenterScale(void *handle, int scale) {
+    struct wsWindow *presenter = handle;
+
+    if (presenter != NULL && wl_compositor_get_version(ws.compositor) >= 3)
+        presenter->pixelScale = scale;
+}
+
 void *_windowServerCreateFramePresenter(void *surface) {
     if (!surface || !ensureConnected()) return NULL;
     struct wsWindow *presenter = calloc(1, sizeof(*presenter));
@@ -3946,6 +4107,7 @@ int _windowServerCommitFrame(void *handle, void *pixels, int width, int height) 
                     (total + 96) / 97);
         }
     }
+    windowSetScale(presenter, presenter->pixelScale);
     wl_surface_attach(presenter->surface, frame->buffer, 0, 0);
     wl_surface_damage(presenter->surface, 0, 0, width, height);
     wl_surface_commit(presenter->surface);
@@ -4095,6 +4257,7 @@ static int wsPresentDMABufOn(struct wsWindow *window, int fd, int width, int hei
         wl_buffer_add_listener(buffer, &dmaBufferListener, &window->dma[slot].busy);
     }
     window->dma[slot].used = ++useClock;
+    window->dma[slot].scale = window->pixelScale;
     window->dmaCurrent = slot;
     if (dw <= 0 || dh <= 0) {
         if (window->dmaActive)
@@ -4109,6 +4272,7 @@ static int wsPresentDMABufOn(struct wsWindow *window, int fd, int width, int hei
             fprintf(stderr, "WindowServer: wayland dma-buf presents: %d, buffer %llu, %dx%d stride %d fourcc %.4s\n", count, (unsigned long long)bufferID, width, height, stride, (char *)&fourcc);
     }
     __atomic_store_n(&window->dma[slot].busy, 1, __ATOMIC_RELEASE);
+    windowSetScale(window, window->pixelScale);
     windowAttachBuffer(window, window->dma[slot].buffer);
     wl_surface_damage_buffer(window->surface, dx, dy, dw, dh);
     if (commit) {

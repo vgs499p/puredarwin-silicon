@@ -366,6 +366,8 @@ void O2ContextSetPDFCharWidths(O2ContextRef self, O2PDFCharWidths *value);
 // **PRIVATE** These are private in Apple's implementation as well as ours.
 
 void O2ContextSetCTM(O2ContextRef self, O2AffineTransform matrix);
+// pixels per point of that base, 1 without one
+O2Float O2ContextGetBaseScale(O2ContextRef self);
 void O2ContextSetBaseCTM(O2ContextRef self, O2AffineTransform matrix);
 void O2ContextResetClip(O2ContextRef self);
 

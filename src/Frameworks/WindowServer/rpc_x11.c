@@ -657,6 +657,8 @@ static struct {
     xcb_cursor_t named[160];
     const char *currentName;
     int hideCount;
+    // hidden by typing, until the pointer moves
+    int hiddenUntilMoved;
 } cursor = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 // NSCursor names to glyphs of the X cursor font
@@ -743,7 +745,7 @@ static xcb_cursor_t cursorGlyph(int glyph) {
 
 // with the lock held: what the pointer shows over our windows now
 static void cursorUpdateLocked(void) {
-    xcb_cursor_t c = cursor.hideCount > 0 ? cursor.hiddenCursor : cursor.current;
+    xcb_cursor_t c = cursor.hideCount > 0 || cursor.hiddenUntilMoved ? cursor.hiddenCursor : cursor.current;
 
     if (c != 0)
         cursorApplyAll(c);
@@ -840,6 +842,19 @@ void _windowServerSetCursorImage(const void *argb, int width, int height, int ho
     cursor.image = c;
     cursor.current = c;
     cursorUpdateLocked();
+    pthread_mutex_unlock(&cursor.lock);
+}
+
+void _windowServerSetCursorHiddenUntilMoved(int hidden) {
+    if (!ensureConnected())
+        return;
+    pthread_mutex_lock(&cursor.lock);
+    // a typing app asks on every key
+    if (cursor.hiddenUntilMoved != (hidden != 0)) {
+        cursor.hiddenUntilMoved = hidden != 0;
+        cursorBlank();
+        cursorUpdateLocked();
+    }
     pthread_mutex_unlock(&cursor.lock);
 }
 
@@ -960,7 +975,7 @@ static void windowCreateX(struct wsWindow *window) {
     CFBundleRef bundle = CFBundleGetMainBundle();
     CFStringRef identifier = bundle != NULL ? CFBundleGetIdentifier(bundle) : NULL;
     char appID[256] = "", cls[600];
-    xcb_cursor_t c = cursor.hideCount > 0 ? cursor.hiddenCursor : cursor.current;
+    xcb_cursor_t c = cursor.hideCount > 0 || cursor.hiddenUntilMoved ? cursor.hiddenCursor : cursor.current;
     uint32_t values[6];
     xcb_colormap_t colormap = XCB_NONE;
 
@@ -2142,6 +2157,12 @@ static void motionEvent(const xcb_motion_notify_event_t *ev) {
     event.dy = ev->event_y - lastPointerY;
     event.mods = modsFromState(ev->state);
     pointerPosition(window, ev->root_x, ev->root_y, ev->event_x, ev->event_y);
+    pthread_mutex_lock(&cursor.lock);
+    if (cursor.hiddenUntilMoved) {
+        cursor.hiddenUntilMoved = 0;
+        cursorUpdateLocked();
+    }
+    pthread_mutex_unlock(&cursor.lock);
     queuePush(&event);
 }
 
@@ -3208,6 +3229,12 @@ kern_return_t _windowServerRPC(void *data, size_t len, void *reply, int *replyLe
     pthread_mutex_unlock(&ws.lock);
     return result;
 }
+
+// one pixel is one point here
+int _windowServerScale(void) { return 1; }
+int _windowServerWindowScale(int windowID) { (void)windowID; return 1; }
+void _windowServerSetSurfaceScale(void *surface, int scale) { (void)surface; (void)scale; }
+void _windowServerSetPresenterScale(void *presenter, int scale) { (void)presenter; (void)scale; }
 
 // asks the window manager to bring the window forward
 int _windowServerActivateWindow(int windowID) {

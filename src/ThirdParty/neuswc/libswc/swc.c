@@ -75,6 +75,7 @@ extern struct pointer_handler screens_pointer_handler;
 
 struct swc swc = {
     .bindings = &swc_bindings,
+    .scale = 1,
     .compositor = &swc_compositor,
 #ifdef ENABLE_DRM
     .drm = &swc_drm,

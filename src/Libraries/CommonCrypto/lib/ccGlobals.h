@@ -70,7 +70,10 @@ struct cc_globals_s {
 typedef struct cc_globals_s *cc_globals_t;
 void init_globals(void *g);
 
+#if _LIBCOMMONCRYPTO_HAS_ALLOC_ONCE
 __attribute__((__pure__))
+#endif
+// not pure without alloc_once: the optimiser would see the storage's address, drop the call and with it the set-up
 static inline cc_globals_t
 _cc_globals(void) {
 #if _LIBCOMMONCRYPTO_HAS_ALLOC_ONCE

@@ -44,6 +44,8 @@ struct surface_state {
 	struct wld_buffer *buffer;
 	struct wl_resource *buffer_resource;
 	struct wl_listener buffer_destroy_listener;
+	// how many of the buffer's pixels make a point of the surface
+	uint32_t buffer_scale;
 
 	/* The region that needs to be repainted. */
 	pixman_region32_t damage;
@@ -75,6 +77,8 @@ struct surface {
 	struct {
 		struct surface_state state;
 		uint32_t commit;
+		// damage in the buffer's pixels, its scale is known when the state is applied
+		pixman_region32_t buffer_damage;
 		int32_t x, y;
 	} pending;
 

@@ -81,11 +81,20 @@ int _windowServerPresentDMABuf(int windowID, int fd, int width, int height, int 
 // Buffers not presented yet are idle
 int _windowServerDMABufIdle(int windowID, uint64_t bufferID);
 
+// pixels per point: of the main display, and of one window's shared memory, whose size is the window's in points times this
+int _windowServerScale(void);
+int _windowServerWindowScale(int windowID);
+// the scale of what is presented on a child surface or through a frame presenter, 1 until told
+void _windowServerSetSurfaceScale(void *surface, int scale);
+void _windowServerSetPresenterScale(void *presenter, int scale);
+
 // the pointer over this process's windows: an NSCursor name (arrowCursor, IBeamCursor, ...) or an
 // xcursor name, an ARGB8888 image with its hot spot, or hidden
 void _windowServerSetCursorNamed(const char *name);
 void _windowServerSetCursorImage(const void *argb, int width, int height, int hotX, int hotY);
 void _windowServerSetCursorHidden(int hidden);
+// hidden while the user types: the next pointer motion shows it again, whatever the app is doing then
+void _windowServerSetCursorHiddenUntilMoved(int hidden);
 
 // the clipboard through wl_data_device: the handler writes the bytes of one MIME type to fd and closes it,
 // it runs on the event thread. The generation changes whenever the selection does.

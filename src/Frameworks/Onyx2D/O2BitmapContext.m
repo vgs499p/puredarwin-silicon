@@ -174,6 +174,13 @@ O2BitmapInfo O2BitmapContextGetBitmapInfo(O2ContextRef selfX) {
    O2ImageRef image=whole;
 
    if(rect.size.width>=1 && rect.size.height>=1){
+    // the rect is in points, the image in pixels
+    O2Float scale=O2ContextGetBaseScale(self);
+
+    rect.origin.x*=scale;
+    rect.origin.y*=scale;
+    rect.size.width*=scale;
+    rect.size.height*=scale;
     O2ImageRef cropped=O2ImageCreateWithImageInRect(whole,rect);
 
     if(cropped!=NULL){

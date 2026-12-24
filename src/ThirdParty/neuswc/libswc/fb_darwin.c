@@ -12,6 +12,9 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <sys/fileport.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <errno.h>
 
 // the display path, on stderr and the serial console, so a machine with no picture still says it
 static void
@@ -769,7 +772,8 @@ find_saved_mode(uint32_t width, uint32_t height, uint32_t mhz)
 	return -1;
 }
 
-static void
+// true when there was a saved mode to go by
+static bool
 apply_saved_mode(void)
 {
 	CFDictionaryRef saved = copy_saved_modes(), all, entry;
@@ -777,9 +781,10 @@ apply_saved_mode(void)
 	char key[64];
 	uint64_t current[2] = {0, 0};
 	uint32_t current_count = 2;
+	bool found = false;
 
 	if (!saved)
-		return;
+		return false;
 	saved_mode_key(darwin_fb.service, key, sizeof(key));
 	all = CFDictionaryGetValue(saved, CFSTR("Displays"));
 	key_string = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingUTF8);
@@ -796,6 +801,7 @@ apply_saved_mode(void)
 		                                     NULL, 0, current, &current_count) == KERN_SUCCESS &&
 		           current[0] == (uint64_t)id) {
 			fb_note("neuswc: %s is already in its saved %ux%u\n", key, width, height);
+			found = true;
 		} else {
 			uint64_t mode[2] = {(uint64_t)id, 0};
 			kern_return_t kr = IOConnectCallScalarMethod(darwin_fb.connection, kIOFBSetDisplayModeSelector,
@@ -803,9 +809,37 @@ apply_saved_mode(void)
 
 			fb_note("neuswc: %s to its saved %ux%u, mode %lld: %s\n", key, width, height, (long long)id,
 			        kr == KERN_SUCCESS ? "done" : "refused");
+			found = kr == KERN_SUCCESS;
 		}
 	}
 	CFRelease(saved);
+	return found;
+}
+
+// a dense display (fb_mode_scale) can start in the mode the driver doubles, everything in it looks coarse:
+// the mode with all of the pixels is taken instead
+static void
+apply_dense_mode(void)
+{
+	struct fb_mode modes[64];
+	int count = framebuffer_modes(modes, 64);
+
+	for (int i = 0; i < count; i++) {
+		if (!modes[i].current)
+			continue;
+		for (int k = 0; k < count; k++) {
+			uint64_t mode[2] = {modes[k].id, 0};
+
+			if (modes[k].width != modes[i].width * 2 || modes[k].height != modes[i].height * 2 ||
+			    fb_mode_scale(modes[k].width, modes[k].height) != 2)
+				continue;
+			kern_return_t kr = IOConnectCallScalarMethod(darwin_fb.connection, kIOFBSetDisplayModeSelector,
+			                                             mode, 2, NULL, NULL);
+			fb_note("neuswc: all %ux%u pixels: %s\n", modes[k].width, modes[k].height,
+			        kr == KERN_SUCCESS ? "done" : "refused");
+			return;
+		}
+	}
 }
 
 bool
@@ -875,8 +909,8 @@ framebuffer_initialize(struct swc_fb *fb)
 			break;
 		}
 		if (!selected) { ERROR("Requested display mode is not supported\n"); goto error; }
-	} else {
-		apply_saved_mode();
+	} else if (!apply_saved_mode()) {
+		apply_dense_mode();
 	}
 	result = IOConnectCallScalarMethod(darwin_fb.connection,
 	                                   kIOFBGetCurrentDisplayModeSelector,
@@ -1317,6 +1351,65 @@ framebuffer_scanout_dmabufs(int *fds, uint32_t *width, uint32_t *height, uint32_
 	*pitch = (uint32_t)info[2];
 	darwin_fb.fileport_presenter = fileport_presenter;
 	return 2;
+}
+
+// PDDRMasahi's include/uapi/drm/pd_asahi_drm.h and Linux's drm.h
+struct pd_asahi_screen {
+	uint32_t handle, width, height, pitch, fourcc, pad;
+};
+struct asahi_mmap_offset {
+	uint32_t handle, flags;
+	uint64_t offset;
+};
+struct prime_handle {
+	uint32_t handle, flags;
+	int32_t fd;
+};
+#define IOCTL_PD_ASAHI_SCREEN _IOWR('d', 0x40 + 0x3f, struct pd_asahi_screen)
+#define IOCTL_ASAHI_MMAP_OFFSET _IOWR('d', 0x40 + 6, struct asahi_mmap_offset)
+#define IOCTL_PRIME_HANDLE_TO_FD _IOWR('d', 0x2d, struct prime_handle)
+
+int
+framebuffer_screen_dmabuf(const char *node, uint32_t *width, uint32_t *height, uint32_t *pitch, uint32_t *fourcc,
+                          const uint32_t **pixels)
+{
+	struct pd_asahi_screen screen = {0};
+	struct asahi_mmap_offset offset = {0};
+	struct prime_handle prime = {.flags = O_RDWR, .fd = -1};
+	int fd = open(node, O_RDWR | O_CLOEXEC);
+
+	*pixels = NULL;
+	if (fd < 0)
+		return -1;
+	if (ioctl(fd, IOCTL_PD_ASAHI_SCREEN, &screen) != 0) {
+		fprintf(stderr, "neuswc: %s does not draw to the screen itself (%s)\n", node, strerror(errno));
+		close(fd);
+		return -1;
+	}
+	prime.handle = offset.handle = screen.handle;
+	if (ioctl(fd, IOCTL_PRIME_HANDLE_TO_FD, &prime) != 0) {
+		fprintf(stderr, "neuswc: the screen's memory was not exported (%s)\n", strerror(errno));
+		prime.fd = -1;
+	} else if (ioctl(fd, IOCTL_ASAHI_MMAP_OFFSET, &offset) == 0) {
+		void *map = mmap(NULL, (size_t)screen.pitch * screen.height, PROT_READ, MAP_SHARED, fd, (off_t)offset.offset);
+
+		if (map != MAP_FAILED)
+			*pixels = map;
+	}
+	// the dma-buf and the mapping keep the memory
+	close(fd);
+	*width = screen.width;
+	*height = screen.height;
+	*pitch = screen.pitch;
+	*fourcc = screen.fourcc;
+	return prime.fd;
+}
+
+void
+framebuffer_screen_unmap(const uint32_t *pixels, uint32_t pitch, uint32_t height)
+{
+	if (pixels)
+		munmap((void *)pixels, (size_t)pitch * height);
 }
 
 int

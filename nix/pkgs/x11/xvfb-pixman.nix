@@ -52,7 +52,7 @@ EOF
       --cross-file puredarwin-cross.ini \
       --prefix=$out \
       --libdir=lib \
-      --buildtype=debug \
+      --buildtype=release \
       -Ddefault_library=static \
       -Dtests=disabled \
       -Ddemos=disabled \

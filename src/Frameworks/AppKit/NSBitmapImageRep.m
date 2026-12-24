@@ -225,7 +225,10 @@ NSString* NSImageCompressionFactor = @"NSImageCompressionFactor";
     return nil;
    }
 
-   [self initWithData:(NSData *)CGContextCaptureBitmap(graphicsPort,rect)];
+   self=[self initWithData:(NSData *)CGContextCaptureBitmap(graphicsPort,rect)];
+   // more pixels than points on a dense display
+   if(self!=nil && rect.size.width>=1 && rect.size.height>=1 && [self pixelsWide]>=(NSInteger)rect.size.width*2)
+    [self setSize:rect.size];
 
    return self;
 }

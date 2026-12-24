@@ -48,6 +48,7 @@
 #include "output.h"
 #include "pointer.h"
 #include "region.h"
+#include "scale.h"
 #include "screen.h"
 #include "seat.h"
 #include "shm.h"
@@ -151,8 +152,11 @@ static struct {
 	bool updating;
 	// compositor_damage_all() came during an update, whose end clears the damage and the schedule
 	bool damage_all_after_update;
+	struct wl_event_source *frame_timer;
 	struct wl_global *global;
 	bool initialized;
+	// the scale the windows' copies were made for
+	uint32_t drawn_scale;
 
 	/* zoom level (1.0 = normal, >1 = zoomed in, <1 = zoomed out) */
 	float zoom;
@@ -181,6 +185,13 @@ handle_screen_destroy(struct wl_listener *listener, void *data)
 	free(target);
 }
 
+// how many pixels of its client's buffer make a point of the view
+static uint32_t
+view_buffer_scale(const struct compositor_view *view)
+{
+	return view->surface ? view->surface->state.buffer_scale : 1;
+}
+
 static struct target *
 target_get(struct screen *screen)
 {
@@ -191,6 +202,28 @@ target_get(struct screen *screen)
 	return listener ? wl_container_of(listener, target, screen_destroy_listener)
 	                : NULL;
 }
+
+#ifdef __PUREDARWIN__
+static int
+frame_due(void *data)
+{
+	perform_update(data);
+	return 0;
+}
+
+// true when the next update waits for the display to have shown the last one, frame_due() then runs it
+static bool
+wait_for_frame(void)
+{
+	int delay = fb_frame_delay();
+
+	if (delay <= 0)
+		return false;
+	if (!compositor.frame_timer)
+		compositor.frame_timer = wl_event_loop_add_timer(swc.event_loop, &frame_due, NULL);
+	return compositor.frame_timer && wl_event_source_timer_update(compositor.frame_timer, delay) == 0;
+}
+#endif
 
 static void
 handle_screen_frame(struct view_handler *handler, uint32_t time)
@@ -218,6 +251,9 @@ handle_screen_frame(struct view_handler *handler, uint32_t time)
 	 * the frame finished immediately, and we can be sure that there are no
 	 * pending updates. */
 	if (compositor.scheduled_updates && !compositor.updating) {
+#ifdef __PUREDARWIN__
+		if (!wait_for_frame())
+#endif
 		perform_update(NULL);
 	}
 }
@@ -244,7 +280,7 @@ target_new(struct screen *screen)
 	}
 
 	target->surface =
-	    wld_create_surface(swc.backend->context, geom->width, geom->height,
+	    wld_create_surface(swc.backend->context, geom->width * swc.scale, geom->height * swc.scale,
 	                       WLD_FORMAT_XRGB8888,
 #ifdef ENABLE_DRM
 	                       WLD_DRM_FLAG_SCANOUT
@@ -276,6 +312,8 @@ error0:
 
 static void
 schedule_updates(uint32_t screens);
+static int
+renderer_attach(struct compositor_view *view, struct wld_buffer *client_buffer);
 
 // the target's buffers belong to the old size, a fresh surface replaces them and the whole screen repaints
 void
@@ -287,7 +325,7 @@ compositor_screen_resized(struct screen *screen)
 
 	if (!target)
 		return;
-	surface = wld_create_surface(swc.backend->context, geom->width, geom->height, WLD_FORMAT_XRGB8888,
+	surface = wld_create_surface(swc.backend->context, geom->width * swc.scale, geom->height * swc.scale, WLD_FORMAT_XRGB8888,
 #ifdef ENABLE_DRM
 	                             WLD_DRM_FLAG_SCANOUT
 #else
@@ -303,6 +341,17 @@ compositor_screen_resized(struct screen *screen)
 	target->current_buffer = NULL;
 	target->next_buffer = NULL;
 	compositor.pending_flips &= ~target->mask;
+	if (swc.scale != compositor.drawn_scale) {
+		struct compositor_view *view;
+
+		compositor.drawn_scale = swc.scale;
+		wl_list_for_each(view, &compositor.views, link) {
+			if (view->base.buffer && renderer_attach(view, view->base.buffer) < 0)
+				ERROR("No memory to draw a window at the new scale\n");
+			decor_view_rescale(view);
+			view->decor.damaged = true;
+		}
+	}
 	pixman_region32_union_rect(&compositor.damage, &compositor.damage, geom->x, geom->y, geom->width, geom->height);
 	schedule_updates(target->mask);
 }
@@ -332,6 +381,7 @@ view_buffer_is_opaque(struct compositor_view *view)
 {
 	const struct swc_rectangle *geom = &view->base.geometry;
 	struct wld_buffer *buffer = view->base.buffer;
+	const uint32_t scale = view_buffer_scale(view);
 	uint32_t x1, y1, width, height;
 
 	if (view->buffer_opaque_valid) {
@@ -352,6 +402,10 @@ view_buffer_is_opaque(struct compositor_view *view)
 		y1 = (uint32_t)view->buffer_offset_y;
 		width = geom->width;
 		height = geom->height;
+		x1 *= scale;
+		y1 *= scale;
+		width *= scale;
+		height *= scale;
 	} else {
 		x1 = 0;
 		y1 = 0;
@@ -421,8 +475,8 @@ repaint_view(struct target *target, struct compositor_view *view,
 		return;
 	}
 
-	buf_w = view->base.buffer->width;
-	buf_h = view->base.buffer->height;
+	buf_w = buffer_points(view->base.buffer->width, view_buffer_scale(view));
+	buf_h = buffer_points(view->base.buffer->height, view_buffer_scale(view));
 	buf_x = geom->x - view->buffer_offset_x;
 	buf_y = geom->y - view->buffer_offset_y;
 
@@ -480,7 +534,7 @@ repaint_view(struct target *target, struct compositor_view *view,
 		if (pixman_region32_not_empty(&shadow)) {
 			pixman_region32_translate(&shadow, -target_geom->x, -target_geom->y);
 			// the shadow falls under the title strip and the content as one window
-			wld_draw_shadow(swc.backend->renderer, &shadow, geom->x - target_geom->x,
+			paint_shadow(swc.backend->renderer, &shadow, geom->x - target_geom->x,
 			                win_y - target_geom->y,
 			                geom->width, win_h, view->corner_radius, WINDOW_SHADOW_BLUR,
 			                WINDOW_SHADOW_OFFSET, WINDOW_SHADOW_ALPHA);
@@ -497,10 +551,13 @@ repaint_view(struct target *target, struct compositor_view *view,
 		pixman_region32_translate(&blur, geom->x - view->buffer_offset_x, geom->y - view->buffer_offset_y);
 		pixman_region32_intersect(&blur, &blur, &view_damage);
 		pixman_region32_translate(&blur, -target_geom->x, -target_geom->y);
-		wld_blur_region(swc.backend->renderer, &blur, BLUR_RADIUS);
+		paint_blur_region(swc.backend->renderer, &blur, BLUR_RADIUS);
 		pixman_region32_fini(&blur);
 	}
 
+#ifdef __PUREDARWIN__
+	fb_source_begin(view);
+#endif
 	// a rounded window's corners blend through its shape, the rest takes the usual path
 	if (view->corner_radius && pixman_region32_not_empty(&buffer_damage)) {
 		pixman_region32_t corners;
@@ -510,7 +567,7 @@ repaint_view(struct target *target, struct compositor_view *view,
 		pixman_region32_subtract(&buffer_damage, &buffer_damage, &corners);
 		if (pixman_region32_not_empty(&corners)) {
 			pixman_region32_translate(&corners, -buf_x, -buf_y);
-			wld_blend_region_rounded(swc.backend->renderer, view->buffer, buf_x - target_geom->x,
+			paint_blend_region_rounded(swc.backend->renderer, view->buffer, buf_x - target_geom->x,
 			                         buf_y - target_geom->y, &corners, view->corner_radius);
 		}
 		pixman_region32_fini(&corners);
@@ -534,14 +591,14 @@ repaint_view(struct target *target, struct compositor_view *view,
 
 			if (!pixman_region32_not_empty(&blend_damage) ||
 			    view_buffer_is_opaque(view)) {
-				wld_copy_region(swc.backend->renderer, view->buffer,
+				paint_copy_region(swc.backend->renderer, view->buffer,
 				                buf_x - target_geom->x,
 				                buf_y - target_geom->y, &buffer_damage);
 			} else {
-				wld_copy_region(swc.backend->renderer, view->buffer,
+				paint_copy_region(swc.backend->renderer, view->buffer,
 				                buf_x - target_geom->x,
 				                buf_y - target_geom->y, &opaque_damage);
-				wld_blend_region(swc.backend->renderer, view->buffer,
+				paint_blend_region(swc.backend->renderer, view->buffer,
 				                 buf_x - target_geom->x,
 				                 buf_y - target_geom->y, &blend_damage);
 			}
@@ -549,11 +606,14 @@ repaint_view(struct target *target, struct compositor_view *view,
 			pixman_region32_fini(&blend_damage);
 			pixman_region32_fini(&opaque_damage);
 		} else {
-			wld_copy_region(swc.backend->renderer, view->buffer,
+			paint_copy_region(swc.backend->renderer, view->buffer,
 			                buf_x - target_geom->x, buf_y - target_geom->y,
 			                &buffer_damage);
 		}
 	}
+#ifdef __PUREDARWIN__
+	fb_source_end();
+#endif
 
 	pixman_region32_fini(&view_damage);
 	pixman_region32_fini(&buffer_damage);
@@ -582,12 +642,12 @@ repaint_view(struct target *target, struct compositor_view *view,
 	if (view->border.outwidth > 0 && pixman_region32_not_empty(&out_border)) {
 		pixman_region32_translate(&out_border, -target_geom->x,
 		                          -target_geom->y);
-		wld_fill_region(swc.backend->renderer, view->border.outcolor, &out_border);
+		paint_fill_region(swc.backend->renderer, view->border.outcolor, &out_border);
 	}
 
 	if (view->border.inwidth > 0 && pixman_region32_not_empty(&in_border)) {
 		pixman_region32_translate(&in_border, -target_geom->x, -target_geom->y);
-		wld_fill_region(swc.backend->renderer, view->border.incolor, &in_border);
+		paint_fill_region(swc.backend->renderer, view->border.incolor, &in_border);
 	}
 
 	pixman_region32_fini(&border_damage);
@@ -617,7 +677,7 @@ draw_overlays(struct wld_renderer *renderer, const struct swc_rectangle *target_
 		int32_t _x2 = CLAMP_HIGH((rx) + (int32_t)(rw), tx);                    \
 		int32_t _y2 = CLAMP_HIGH((ry) + (int32_t)(rh), ty);                    \
 		if (_x2 > _x1 && _y2 > _y1)                                            \
-			wld_fill_rectangle(renderer, (clr), _x1, _y1,                      \
+			paint_fill_rectangle(renderer, (clr), _x1, _y1,                      \
 			                   (uint32_t)(_x2 - _x1), (uint32_t)(_y2 - _y1)); \
 	} while (0)
 
@@ -666,7 +726,7 @@ renderer_repaint(struct target *target, pixman_region32_t *damage,
 	if (pixman_region32_not_empty(base_damage)) {
 		pixman_region32_translate(base_damage, -target->view->geometry.x,
 		                          -target->view->geometry.y);
-		wld_fill_region(swc.backend->renderer, DEFAULT_BG,
+		paint_fill_region(swc.backend->renderer, DEFAULT_BG,
 		                base_damage);
 	}
 
@@ -688,14 +748,28 @@ renderer_attach(struct compositor_view *view, struct wld_buffer *client_buffer)
 	struct wld_buffer *buffer;
 	uint32_t proxy_width, proxy_height;
 	bool was_proxy = view->buffer != view->base.buffer;
+	const uint32_t scale = view_buffer_scale(view);
+	bool rescale = client_buffer && scale != swc.scale;
 	bool needs_proxy =
-	    client_buffer && !(wld_capabilities(swc.backend->renderer, client_buffer) &
-	                       WLD_CAPABILITY_READ);
+	    client_buffer && (rescale || !(wld_capabilities(swc.backend->renderer, client_buffer) &
+	                                   WLD_CAPABILITY_READ));
+	uint32_t width = 0, height = 0;
+
+	if (client_buffer) {
+		width = client_buffer->width;
+		height = client_buffer->height;
+	}
+	if (rescale) {
+		width = buffer_points(width, scale) * swc.scale;
+		height = buffer_points(height, scale) * swc.scale;
+	}
+	// a copy at another scale has exactly the window's size, the rounded corners are cut from that
 	bool proxy_incompatible =
 	    view->buffer && client_buffer &&
 	    (view->buffer->format != client_buffer->format ||
-	     view->buffer->width < client_buffer->width ||
-	     view->buffer->height < client_buffer->height);
+	     view->buffer->width < width || view->buffer->height < height ||
+	     view->proxy_from != scale || view->proxy_to != swc.scale ||
+	     (rescale && (view->buffer->width != width || view->buffer->height != height)));
 
 	if (client_buffer) {
 		/* Create a proxy buffer if necessary (for example a hardware buffer
@@ -703,12 +777,12 @@ renderer_attach(struct compositor_view *view, struct wld_buffer *client_buffer)
 		if (needs_proxy) {
 			if (!was_proxy || proxy_incompatible) {
 				DEBUG("Creating a proxy buffer\n");
-				proxy_width = client_buffer->width;
-				proxy_height = client_buffer->height;
-				if (proxy_width <= UINT32_MAX - 255) {
+				proxy_width = width;
+				proxy_height = height;
+				if (!rescale && proxy_width <= UINT32_MAX - 255) {
 					proxy_width = (proxy_width + 255) & ~255U;
 				}
-				if (proxy_height <= UINT32_MAX - 255) {
+				if (!rescale && proxy_height <= UINT32_MAX - 255) {
 					proxy_height = (proxy_height + 255) & ~255U;
 				}
 				buffer = wld_create_buffer(
@@ -718,6 +792,13 @@ renderer_attach(struct compositor_view *view, struct wld_buffer *client_buffer)
 				if (!buffer) {
 					return -ENOMEM;
 				}
+				view->proxy_from = scale;
+				view->proxy_to = swc.scale;
+				// a new copy has nothing in it yet, however little the client changed
+				if (view->surface)
+					pixman_region32_union_rect(&view->surface->state.damage, &view->surface->state.damage,
+					                           0, 0, buffer_points(client_buffer->width, scale),
+					                           buffer_points(client_buffer->height, scale));
 			} else {
 				/* Otherwise we can keep the original proxy buffer. */
 				buffer = view->buffer;
@@ -728,6 +809,13 @@ renderer_attach(struct compositor_view *view, struct wld_buffer *client_buffer)
 	} else {
 		buffer = NULL;
 	}
+
+#ifdef __PUREDARWIN__
+	// another format or size of the window is another picture, whatever the client says of its damage
+	if (!view->buffer || !buffer || view->buffer->width != buffer->width || view->buffer->height != buffer->height ||
+	    view->buffer->format != buffer->format)
+		fb_source_changed(view, NULL);
+#endif
 
 	/* If we no longer need a proxy buffer, or the original buffer is of a
 	 * different size, destroy the old proxy image. */
@@ -750,9 +838,14 @@ renderer_flush_view(struct compositor_view *view)
 		return;
 	}
 
+	if (view->proxy_from != view->proxy_to) {
+		buffer_rescale(view->buffer, view->proxy_to, view->base.buffer, view->proxy_from,
+		               &view->surface->state.damage);
+		return;
+	}
 	wld_set_target_buffer(swc.shm->renderer, view->buffer);
-	wld_copy_region(swc.shm->renderer, view->base.buffer, 0, 0,
-	                &view->surface->state.damage);
+	paint_copy_region(swc.shm->renderer, view->base.buffer, 0, 0,
+	                  &view->surface->state.damage);
 	wld_flush(swc.shm->renderer);
 }
 
@@ -808,10 +901,10 @@ update_extents(struct compositor_view *view)
 	int64_t buffer_y1 = geom_y - view->buffer_offset_y;
 	int64_t buffer_x2 =
 	    buffer_x1 +
-	    (view->base.buffer ? view->base.buffer->width : (uint32_t)geom_w);
+	    (view->base.buffer ? buffer_points(view->base.buffer->width, view_buffer_scale(view)) : (uint32_t)geom_w);
 	int64_t buffer_y2 =
 	    buffer_y1 +
-	    (view->base.buffer ? view->base.buffer->height : (uint32_t)geom_h);
+	    (view->base.buffer ? buffer_points(view->base.buffer->height, view_buffer_scale(view)) : (uint32_t)geom_h);
 
 	view->extents.x1 = clamp_i32(MIN(MIN(MIN(border_x1, decor_x1), buffer_x1), geom_x - (int64_t)view->shadow));
 	view->extents.y1 = clamp_i32(MIN(MIN(MIN(border_y1, decor_y1), buffer_y1), geom_y - (int64_t)view->shadow));
@@ -887,6 +980,9 @@ static void
 schedule_updates(uint32_t screens)
 {
 	if (compositor.scheduled_updates == 0) {
+#ifdef __PUREDARWIN__
+		if (!wait_for_frame())
+#endif
 		wl_event_loop_add_idle(swc.event_loop, &perform_update, NULL);
 	}
 
@@ -1013,6 +1109,10 @@ swc_set_zoom(float level)
 	if (level > 10.0f) {
 		level = 10.0f;
 	}
+
+	// the zoomed picture is drawn from buffers with one pixel to a point
+	if (swc.scale != 1)
+		level = 1.0f;
 
 	if (compositor.zoom != level) {
 		compositor.zoom = level;
@@ -1274,8 +1374,8 @@ attach(struct view *base, struct wld_buffer *buffer)
 	struct surface *surface = view->surface;
 	pixman_box32_t old_extents;
 	pixman_region32_t old, new;
-	uint32_t new_width = buffer ? buffer->width : 0;
-	uint32_t new_height = buffer ? buffer->height : 0;
+	uint32_t new_width = buffer ? buffer_points(buffer->width, view_buffer_scale(view)) : 0;
+	uint32_t new_height = buffer ? buffer_points(buffer->height, view_buffer_scale(view)) : 0;
 	int ret;
 
 	if ((ret = renderer_attach(view, buffer)) < 0) {
@@ -1798,6 +1898,13 @@ compositor_view_destroy(struct compositor_view *view)
 		wl_list_remove(&view->surface_destroy_listener.link);
 		surface_set_view(view->surface, NULL);
 	}
+	// the copy drawn in place of the client's buffer is the view's own
+	if (view->buffer && view->buffer != view->base.buffer)
+		wld_buffer_unreference(view->buffer);
+	view->buffer = NULL;
+#ifdef __PUREDARWIN__
+	fb_source_gone(view);
+#endif
 	view_finalize(&view->base);
 	decor_view_finalize(view);
 	pixman_region32_fini(&view->clip);
@@ -2035,6 +2142,14 @@ calculate_damage(void)
 		if (pixman_region32_not_empty(surface_damage)) {
 			view->buffer_opaque_valid = false;
 			renderer_flush_view(view);
+#ifdef __PUREDARWIN__
+			pixman_region32_t pixels;
+
+			pixman_region32_init(&pixels);
+			region_scale(&pixels, surface_damage, swc.scale, 1);
+			fb_source_changed(view, &pixels);
+			pixman_region32_fini(&pixels);
+#endif
 
 			/* Translate surface damage to global coordinates. */
 			pixman_region32_translate(surface_damage,
@@ -2115,6 +2230,7 @@ update_screen(struct screen *screen)
 	pixman_region32_intersect_rect(&damage, &compositor.damage, geom->x,
 	                               geom->y, geom->width, geom->height);
 	pixman_region32_translate(&damage, -geom->x, -geom->y);
+	region_scale(&damage, &damage, swc.scale, 1);
 	total_damage = wld_surface_damage(target->surface, &damage);
 
 	/* Don't repaint the screen if it is waiting for a page flip. */
@@ -2136,14 +2252,14 @@ update_screen(struct screen *screen)
 		pixman_region32_t full;
 		pixman_region32_init_rect(&full, 0, 0, geom->width, geom->height);
 		wld_set_target_surface(swc.backend->renderer, target->surface);
-		wld_copy_region(swc.backend->renderer, zoomed, 0, 0, &full);
+		paint_copy_region(swc.backend->renderer, zoomed, 0, 0, &full);
 		wld_flush(swc.backend->renderer);
 		pixman_region32_fini(&full);
 
 		wld_buffer_unreference(zoomed);
 	} else {
 		pixman_region32_t base_damage;
-		pixman_region32_copy(&damage, total_damage);
+		region_scale(&damage, total_damage, 1, swc.scale);
 		pixman_region32_translate(&damage, geom->x, geom->y);
 		pixman_region32_init(&base_damage);
 		pixman_region32_subtract(&base_damage, &damage, &compositor.opaque);
@@ -2170,6 +2286,7 @@ update_screen(struct screen *screen)
 		pixman_region32_init(&frame);
 		pixman_region32_intersect_rect(&frame, &compositor.damage, geom->x, geom->y, geom->width, geom->height);
 		pixman_region32_translate(&frame, -geom->x, -geom->y);
+		region_scale(&frame, &frame, swc.scale, 1);
 		fb_set_damage(&frame);
 		pixman_region32_fini(&frame);
 	}
@@ -2421,6 +2538,7 @@ compositor_initialize(void)
 	compositor.updating = false;
 	compositor.damage_all_after_update = false;
 	compositor.zoom = 1.0f;
+	compositor.drawn_scale = swc.scale;
 	compositor.zoom_buffer = NULL;
 	if (!decor_initialize()) {
 		return false;
@@ -2459,6 +2577,10 @@ compositor_finalize(void)
 {
 	compositor.initialized = false;
 
+	if (compositor.frame_timer) {
+		wl_event_source_remove(compositor.frame_timer);
+		compositor.frame_timer = NULL;
+	}
 	if (compositor.zoom_buffer) {
 		wld_buffer_unreference(compositor.zoom_buffer);
 		compositor.zoom_buffer = NULL;
@@ -2495,7 +2617,7 @@ compositor_render_to_shm(struct screen *screen)
 	uint32_t caps;
 
 	/* create shm buf */
-	buffer = wld_create_buffer(swc.shm->context, width, height,
+	buffer = wld_create_buffer(swc.shm->context, width * swc.scale, height * swc.scale,
 	                           WLD_FORMAT_ARGB8888, WLD_FLAG_MAP);
 	if (!buffer) {
 		return NULL;
@@ -2514,7 +2636,7 @@ compositor_render_to_shm(struct screen *screen)
 	                          screen->base.geometry.y, width, height);
 
 	/* background */
-	wld_fill_region(swc.shm->renderer, DEFAULT_BG, &region);
+	paint_fill_region(swc.shm->renderer, DEFAULT_BG, &region);
 
 	wl_list_for_each_reverse(view, &compositor.views, link)
 	{
@@ -2541,12 +2663,13 @@ compositor_render_to_shm(struct screen *screen)
 			pixman_region32_init_rect(&source_region, src_x, src_y, geom->width,
 			                          geom->height);
 			pixman_region32_intersect_rect(&source_region, &source_region, 0, 0,
-			                               src->width, src->height);
+			                               buffer_points(src->width, swc.scale),
+			                               buffer_points(src->height, swc.scale));
 			if (src->format == WLD_FORMAT_ARGB8888) {
-				wld_blend_region(swc.shm->renderer, src, dst_x, dst_y,
+				paint_blend_region(swc.shm->renderer, src, dst_x, dst_y,
 				                 &source_region);
 			} else {
-				wld_copy_region(swc.shm->renderer, src, dst_x, dst_y,
+				paint_copy_region(swc.shm->renderer, src, dst_x, dst_y,
 				                &source_region);
 			}
 			pixman_region32_fini(&source_region);
@@ -2589,7 +2712,7 @@ compositor_render_to_shm(struct screen *screen)
 			    pixman_region32_not_empty(&out_border)) {
 				pixman_region32_translate(&out_border, -target_geom->x,
 				                          -target_geom->y);
-				wld_fill_region(swc.shm->renderer, view->border.outcolor,
+				paint_fill_region(swc.shm->renderer, view->border.outcolor,
 				                &out_border);
 			}
 
@@ -2597,7 +2720,7 @@ compositor_render_to_shm(struct screen *screen)
 			    pixman_region32_not_empty(&in_border)) {
 				pixman_region32_translate(&in_border, -target_geom->x,
 				                          -target_geom->y);
-				wld_fill_region(swc.shm->renderer, view->border.incolor,
+				paint_fill_region(swc.shm->renderer, view->border.incolor,
 				                &in_border);
 			}
 

@@ -264,6 +264,15 @@ NSString *PDGraphics(void)
             default: result = NSLocalizedString(@"Display controller", @""); break;
         }
     });
+    // a GPU that is part of the chip has no PCI device: the M4's driver names itself
+    if (result == nil)
+        eachService("PDAppleAGX", ^(io_service_t d) {
+            NSString *model = stringProperty(d, "model");
+            uint32_t cores = wordProperty(d, "gpu-core-count");
+
+            if (result == nil && [model length] > 0)
+                result = cores > 0 ? [NSString stringWithFormat:NSLocalizedString(@"%1$d-core %2$@", @""), cores, model] : model;
+        });
     return result ?: NSLocalizedString(@"Unknown", @"");
 }
 

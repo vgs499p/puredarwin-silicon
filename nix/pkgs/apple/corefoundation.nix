@@ -121,6 +121,7 @@ stdenv.mkDerivation {
       -DNIX_DARWIN_HOST=${targetTriple} \
       -DNIX_DARWIN_SDK_ROOT=$DARWIN_SDK_ROOT \
       -DBUILD_SHARED_LIBS=ON \
+      -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -fno-strict-aliasing" -DCMAKE_OBJC_FLAGS_RELEASE="-O2 -fno-strict-aliasing" \
       ${lib.optionalString isArmv6 "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY"} \
       -DCMAKE_C_FLAGS="-isysroot $DARWIN_SDK_ROOT -I${libSystem}/usr/include -I${pdCompatInclude} -I${lib.getDev icu}/include -I${libobjc}/usr/include -I$PWD/foundation-headers -DU_DISABLE_RENAMING=1 -DDEPLOYMENT_RUNTIME_OBJC=1 -DINCLUDE_OBJC=1 ${lib.optionalString (!isArmv6) "-DPD_CF_STRING_CLASS_FROM_FOUNDATION=1"} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0" \
       -DCMAKE_OBJC_FLAGS="-isysroot $DARWIN_SDK_ROOT -I${libSystem}/usr/include -I${pdCompatInclude} -I${lib.getDev icu}/include -I${libobjc}/usr/include -I$PWD/foundation-headers -fno-objc-arc -DU_DISABLE_RENAMING=1 -DDEPLOYMENT_RUNTIME_OBJC=1 -DINCLUDE_OBJC=1 ${lib.optionalString (!isArmv6) "-DPD_CF_STRING_CLASS_FROM_FOUNDATION=1"} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0" \

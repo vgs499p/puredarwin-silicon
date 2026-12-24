@@ -171,7 +171,14 @@ static void notifyReconfiguration(CGDirectDisplayID display, CGDisplayChangeSumm
 extern void O2DisplaySetSubpixelLayout(int layout, int scale);
 extern int O2DisplayGetSubpixelLayout(void);
 
+// a new scale is a mode change too, also where the size in points stays
+static int mainDisplayScale;
+static bool mainDisplayScaleChanged;
+
 void CGDirectDisplaySetSubpixelLayout(int layout, int scale) {
+    if (mainDisplayScale != 0 && mainDisplayScale != scale)
+        mainDisplayScaleChanged = true;
+    mainDisplayScale = scale;
     O2DisplaySetSubpixelLayout(layout, scale);
 }
 
@@ -182,8 +189,9 @@ int CGDirectDisplayGetSubpixelLayout(void) {
 void CGDirectDisplaySetMainDisplayBounds(CGRect bounds) {
     CGRect old = mainDisplayBounds;
 
-    if (CGRectEqualToRect(old, bounds))
+    if (CGRectEqualToRect(old, bounds) && !mainDisplayScaleChanged)
         return;
+    mainDisplayScaleChanged = false;
 
     // the first size is discovery, unless someone already acted on the guess, and every later
     // one is a mode change

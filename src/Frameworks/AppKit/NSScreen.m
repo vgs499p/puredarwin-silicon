@@ -102,6 +102,10 @@ NSString * const NSScreenColorSpaceDidChangeNotification = @"NSScreenColorSpaceD
     _deviceDescription = [description copy];
 }
 
+-(void)_setBackingScaleFactor:(CGFloat)scale {
+    _backingScaleFactor = scale >= 1 ? scale : 1;
+}
+
 +(NSScreen *)mainScreen {
    NSScreen *result=[[NSApp keyWindow] screen];
 
@@ -162,11 +166,15 @@ NSString * const NSScreenColorSpaceDidChangeNotification = @"NSScreenColorSpaceD
 }
 
 -(NSRect)convertRectFromBacking:(NSRect)rect {
-    return rect; // FIXME
+    CGFloat s = _backingScaleFactor;
+
+    return NSMakeRect(rect.origin.x / s, rect.origin.y / s, rect.size.width / s, rect.size.height / s);
 }
 
 -(NSRect)convertRectToBacking:(NSRect)rect {
-    return rect; // FIXME
+    CGFloat s = _backingScaleFactor;
+
+    return NSMakeRect(rect.origin.x * s, rect.origin.y * s, rect.size.width * s, rect.size.height * s);
 }
 
 -(id)description {

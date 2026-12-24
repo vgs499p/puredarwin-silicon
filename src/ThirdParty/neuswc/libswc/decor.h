@@ -25,6 +25,9 @@ decor_repaint(struct wld_renderer *renderer,
               struct compositor_view *view, pixman_region32_t *damage);
 void
 decor_view_set(struct compositor_view *view, const struct swc_decor *decor);
+// the display's scale changed, the parts are drawn from their pixels again
+void
+decor_view_rescale(struct compositor_view *view);
 void
 decor_view_damage(struct compositor_view *view);
 

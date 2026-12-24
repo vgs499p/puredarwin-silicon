@@ -63,14 +63,21 @@ static void forgetImportedTextures(const unsigned *names,int count);
 }
 
 +(CARenderer *)rendererWithGLESSize:(CGSize)size {
-   CAGLESTarget *target=CAGLESTargetCreate((int)size.width,(int)size.height);
+   return [self rendererWithGLESSize:size scale:1];
+}
+
+// size is in points, the image has scale times as many pixels each way
++(CARenderer *)rendererWithGLESSize:(CGSize)size scale:(CGFloat)scale {
+   CAGLESTarget *target=CAGLESTargetCreate((int)size.width*(int)scale,(int)size.height*(int)scale);
    CARenderer *renderer;
 
    if(target==NULL)
     return nil;
    renderer=[[[self alloc] initWithCGLContext:NULL options:nil] autorelease];
    renderer->_gles=target;
+   CAGLESTargetSetScale(target,(int)scale);
    renderer->_glesSize=size;
+   renderer->_glesScale=(int)scale;
    renderer->_bounds=CGRectMake(0,0,size.width,size.height);
    return renderer;
 }
@@ -122,10 +129,11 @@ static void forgetImportedTextures(const unsigned *names,int count);
     unsigned long long spareID;
 
     if(_glesSpare[i]==NULL){
-     CAGLESTarget *spare=CAGLESTargetCreate((int)_glesSize.width,(int)_glesSize.height);
+     CAGLESTarget *spare=CAGLESTargetCreate((int)_glesSize.width*_glesScale,(int)_glesSize.height*_glesScale);
 
      if(spare==NULL)
       return;
+     CAGLESTargetSetScale(spare,_glesScale);
      CAGLESTargetSetFlipped(spare,_glesFlipped);
      _glesSpare[i]=spare;
     }

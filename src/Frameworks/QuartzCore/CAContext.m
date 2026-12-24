@@ -235,6 +235,13 @@ static void restoreGLCurrent(struct glCurrent c) {
     @try {
         if (restore && binding[0])
             syncLayerContents(_layer);
+        int (*windowServerScale)(void) = ws("_windowServerScale");
+        void (*setPresenterScale)(void *, int) = ws("_windowServerSetPresenterScale");
+        int scale = windowServerScale && setPresenterScale ? windowServerScale() : 1;
+
+        if (setPresenterScale)
+            setPresenterScale(_presenter, scale);
+        [_renderer setScale:scale];
         [_renderer setFrame:CGRectMake(0, 0, bounds.size.width, bounds.size.height)];
         [_renderer render];
         // a frame drawn on the GPU goes to the compositor as it is
@@ -247,7 +254,7 @@ static void restoreGLCurrent(struct glCurrent c) {
 
             if (presentDMA && idleDMA && [_renderer GLESTexture] != 0 &&
                 [_renderer exportFrameFD:&fd stride:&stride fourcc:&fourcc modifier:&modifier bufferID:&bufferID] &&
-                presentDMA(_presenter, fd, (int)bounds.size.width, (int)bounds.size.height, stride, fourcc, modifier, bufferID)) {
+                presentDMA(_presenter, fd, (int)bounds.size.width * scale, (int)bounds.size.height * scale, stride, fourcc, modifier, bufferID)) {
                 void *presenter = _presenter;
 
                 [_renderer advanceFrameWithIdle:^BOOL(unsigned long long idleID) { return idleDMA(presenter, idleID) != 0; }];

@@ -26,6 +26,7 @@
 #include "backend.h"
 #include "compositor.h"
 #include "cursor/cursor_data.h"
+#include "cursor/cursor_shapes.h"
 #include "event.h"
 #if defined(PD_VIRTIO_CURSOR) || defined(ENABLE_DARWIN_FB)
 #include "fb.h"
@@ -35,6 +36,7 @@
 #include "plane.h"
 #endif
 #include "screen.h"
+#include "scale.h"
 #include "seat.h"
 #include "shm.h"
 #include "surface.h"
@@ -172,8 +174,9 @@ handle_cursor_surface_destroy(struct wl_listener *listener, void *data)
 	struct pointer *pointer =
 	    wl_container_of(listener, pointer, cursor.destroy_listener);
 
-	view_attach(&pointer->cursor.view, NULL);
 	pointer->cursor.surface = NULL;
+	// its client quit or let go of it: the arrow until the next one sets its own, not an empty screen
+	pointer_set_cursor(pointer, cursor_left_ptr);
 }
 
 static bool
@@ -201,12 +204,22 @@ attach(struct view *view, struct wld_buffer *buffer)
 	                   pointer->cursor.buffer->width,
 	                   pointer->cursor.buffer->height);
 
-	if (buffer) {
+	const uint32_t scale = surface ? surface->state.buffer_scale : pointer->cursor.internal_scale;
+
+	if (buffer && scale == swc.scale) {
 		wld_copy_rectangle(swc.shm->renderer, buffer, 0, 0, 0, 0, buffer->width,
 		                   buffer->height);
 	}
 
 	wld_flush(swc.shm->renderer);
+	if (buffer && scale != swc.scale) {
+		pixman_region32_t whole;
+
+		pixman_region32_init_rect(&whole, 0, 0, buffer_points(buffer->width, scale),
+		                          buffer_points(buffer->height, scale));
+		buffer_rescale(pointer->cursor.buffer, swc.scale, buffer, scale, &whole);
+		pixman_region32_fini(&whole);
+	}
 
 #if defined(PD_VIRTIO_CURSOR) || defined(ENABLE_DARWIN_FB)
 	if (buffer)
@@ -226,7 +239,8 @@ attach(struct view *view, struct wld_buffer *buffer)
 
 	/* TODO: Send an early release to the buffer */
 
-	if (view_set_size_from_buffer(view, buffer)) {
+	if (view_set_size(view, buffer ? buffer_points(buffer->width, scale) : 0,
+	                  buffer ? buffer_points(buffer->height, scale) : 0)) {
 		view_update_screens(view);
 	}
 
@@ -393,6 +407,7 @@ pointer_set_cursor(struct pointer *pointer, uint32_t id)
 	union wld_object object = {.ptr = &cursor_data[cursor->offset]};
 	struct wld_buffer *buffer;
 
+	pointer->cursor.internal_scale = 1;
 	if (id == cursor_left_ptr) {
 		enum swc_cursor_kind kind = cursor_override;
 		if (kind < 0 || kind >= (int)ARRAY_LENGTH(cursor_images)) {
@@ -410,6 +425,24 @@ pointer_set_cursor(struct pointer *pointer, uint32_t id)
 			cursor = &custom_cursor;
 			data = cursor_images[kind].data;
 			object.ptr = (void *)data;
+		} else {
+			// drawn for the display's scale, where the font's bitmap would show its pixels
+			static struct cursor drawn_cursor;
+			static uint32_t *drawn;
+			uint32_t *pixels = realloc(drawn, (size_t)PD_CURSOR_POINTS * swc.scale * PD_CURSOR_POINTS * swc.scale * 4);
+
+			if (pixels) {
+				int32_t x, y;
+
+				drawn = pixels;
+				pd_cursor_draw(kind == SWC_CURSOR_CROSS ? PD_CURSOR_CROSSHAIR : PD_CURSOR_ARROW, swc.scale, drawn, &x, &y);
+				drawn_cursor.width = drawn_cursor.height = PD_CURSOR_POINTS * swc.scale;
+				drawn_cursor.hotspot_x = x;
+				drawn_cursor.hotspot_y = y;
+				cursor = &drawn_cursor;
+				object.ptr = drawn;
+				pointer->cursor.internal_scale = swc.scale;
+			}
 		}
 	}
 
@@ -433,6 +466,35 @@ pointer_set_cursor(struct pointer *pointer, uint32_t id)
 	pointer->cursor.hotspot.y = cursor->hotspot_y;
 	update_cursor(pointer);
 	view_attach(&pointer->cursor.view, buffer);
+}
+
+void
+pointer_rescale(struct pointer *pointer)
+{
+	struct surface *surface = pointer->cursor.surface;
+	struct wld_buffer *image = pointer->cursor.view.buffer, *buffer;
+
+	buffer = wld_create_buffer(swc.backend->context, swc.backend->cursor_width * swc.scale,
+	                           swc.backend->cursor_height * swc.scale, WLD_FORMAT_ARGB8888,
+	                           WLD_FLAG_MAP | WLD_FLAG_CURSOR);
+	if (!buffer)
+		return;
+	wld_buffer_unreference(pointer->cursor.buffer);
+	pointer->cursor.buffer = buffer;
+	if (!surface) {
+		pointer_set_cursor(pointer, cursor_left_ptr);
+		return;
+	}
+	if (image)
+		pixman_region32_union_rect(&surface->state.damage, &surface->state.damage, 0, 0,
+		                           buffer_points(image->width, surface->state.buffer_scale),
+		                           buffer_points(image->height, surface->state.buffer_scale));
+	// view_attach lets go of the old image before it takes the new one, and they are the same here
+	if (image)
+		wld_buffer_reference(image);
+	view_attach(&pointer->cursor.view, image);
+	if (image)
+		wld_buffer_unreference(image);
 }
 
 static bool
@@ -560,8 +622,8 @@ pointer_initialize(struct pointer *pointer)
 	pointer->cursor.surface = NULL;
 	pointer->cursor.destroy_listener.notify = &handle_cursor_surface_destroy;
 	pointer->cursor.buffer = wld_create_buffer(
-	    swc.backend->context, swc.backend->cursor_width,
-	    swc.backend->cursor_height,
+	    swc.backend->context, swc.backend->cursor_width * swc.scale,
+	    swc.backend->cursor_height * swc.scale,
 	    WLD_FORMAT_ARGB8888, WLD_FLAG_MAP | WLD_FLAG_CURSOR);
 	pointer->cursor.internal_buffer = NULL;
 

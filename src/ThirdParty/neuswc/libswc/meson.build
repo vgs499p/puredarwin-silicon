@@ -26,6 +26,7 @@ libswc_src = files(
   'pointer_constraints.c',
   'primary_plane.c',
   'region.c',
+  'scale.c',
   'screen.c',
   'select.c',
   'snap.c',

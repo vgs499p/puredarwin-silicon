@@ -15,6 +15,8 @@
 , waylandProtocols
 , waylandScanner
 , src
+# the mouse pointers, shared with the compositor
+, cursorShapes ? ../../../src/ThirdParty/neuswc/cursor/cursor_shapes.h
 , appleSdk
 }:
 
@@ -32,6 +34,7 @@ stdenv.mkDerivation {
     export DARWIN_SDK_ROOT="${appleSdk}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
 
     # Sources #import <WindowServer/X.h>, so stage the headers under that name.
+    cp ${cursorShapes} cursor_shapes.h
     mkdir -p staged/WindowServer
     cp *.h staged/WindowServer/
 
@@ -95,7 +98,7 @@ stdenv.mkDerivation {
       -isysroot $DARWIN_SDK_ROOT
       -mmacosx-version-min=26.5
       -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
-      -fno-stack-protector
+      -fno-stack-protector -O2 -fno-strict-aliasing
       -I$PWD/staged
       -I$PWD
       -I${libSystem}/usr/include

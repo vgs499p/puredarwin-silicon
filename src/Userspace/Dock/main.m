@@ -395,6 +395,7 @@ static BOOL magnify = YES;
         @[ NSLocalizedString(@"Files", @""), @"files", @"/System/Library/CoreServices/Finder.app" ],
         // the browser, its icon is the app's own
         @[ @"Ladybird", @"", @"/Applications/Ladybird.app" ],
+        @[ @"Firefox", @"", @"/Applications/Firefox.app" ],
         @[ NSLocalizedString(@"Calculator", @""), @"calculator", @"/Applications/Calculator.app" ],
         @[ NSLocalizedString(@"Maps", @""), @"maps", @"/Applications/Maps.app" ],
         @[ NSLocalizedString(@"Settings", @""), @"settings", @"/Applications/Settings.app" ],
@@ -712,7 +713,8 @@ static BOOL magnify = YES;
 
 - (BOOL)isFixedApp:(NSString *)path
 {
-    for (NSString *fixed in @[ @"/System/Library/CoreServices/Finder.app", @"/Applications/Ladybird.app", @"/Applications/Calculator.app",
+    for (NSString *fixed in @[ @"/System/Library/CoreServices/Finder.app", @"/Applications/Ladybird.app", @"/Applications/Firefox.app",
+                               @"/Applications/Calculator.app",
                                @"/Applications/Maps.app", @"/Applications/Settings.app", @"/Applications/Utilities/Terminal.app",
                                @"/Applications/Text Editor.app", @"/Applications/Utilities/Activity.app", @"/Applications/Utilities/Logs.app",
                                @"/Applications/Image Viewer.app", @"/Applications/Utilities/Screenshot.app", @"/Applications/Utilities/Disks.app" ])

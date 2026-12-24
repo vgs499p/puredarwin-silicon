@@ -97,6 +97,8 @@ id __NSArray0__ = nil;
 
 __attribute__((constructor))
 static void __NSArray0Init(void) {
+    // the bridge at the end of this file runs later, and an array made before it would stay a plain __NSCFType
+    _CFRuntimeBridgeClasses(CFArrayGetTypeID(), "__NSCFArray");
     __NSArray0__ = (id)CFArrayCreate(kCFAllocatorDefault, NULL, 0,
                                      &kCFTypeArrayCallBacks);
 }

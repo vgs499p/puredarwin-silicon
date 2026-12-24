@@ -42,6 +42,8 @@ struct swc {
 	struct swc_seat *seat;
 	const struct swc_bindings *const bindings;
 	struct wl_list screens;
+	// pixels per point, see scale.h
+	uint32_t scale;
 	struct swc_compositor *const compositor;
 	struct swc_shm *shm;
 #ifdef ENABLE_DRM

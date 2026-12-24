@@ -1,6 +1,6 @@
 #!/bin/sh
-# pd-net-hotplug - DHCP for wired interfaces that appear after boot, a replugged USB adapter or one
-# that enumerated late, run by launchd every 10 seconds
+# pd-net-hotplug - DHCP for interfaces that appear after boot, a replugged USB adapter or one that
+# enumerated late, run by launchd every 10 seconds
 # Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
 
 D=/var/run/org.puredarwin.net-hotplug
@@ -16,13 +16,15 @@ done
 
 for i in $(/sbin/ifconfig -l); do
 	case $i in en*) ;; *) continue ;; esac
-	[ "$i" = "$wifi" ] && continue
 	# a replugged adapter attaches down, and a down interface reports no link: bring it up, the next
 	# pass sees whether it has one
 	if ! /sbin/ifconfig "$i" | head -1 | grep -q "<UP"; then
 		/sbin/ifconfig "$i" up
+		[ "$i" = "$wifi" ] && : > "$D.wifi"
 		continue
 	fi
+	# configd runs Wi-Fi it knew at boot, only one it left down is ours
+	[ "$i" = "$wifi" ] && [ ! -e "$D.wifi" ] && continue
 	/sbin/ifconfig "$i" | grep -q "status: active" || continue
 	[ -n "$(/usr/sbin/ipconfig getifaddr "$i")" ] && continue
 	# once per link: a lease still being negotiated is not restarted

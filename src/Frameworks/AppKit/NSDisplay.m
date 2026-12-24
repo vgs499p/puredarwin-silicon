@@ -63,6 +63,11 @@ static NSRect visibleFrameForFrame(NSRect frame) {
 
 @interface NSScreen (NSDisplayModeChange)
 -(void)_setFrame:(NSRect)frame visibleFrame:(NSRect)visibleFrame;
+-(void)_setBackingScaleFactor:(CGFloat)scale;
+@end
+
+@interface NSWindow (NSDisplayModeChange)
+-(void)_screenScaleChanged;
 @end
 
 // runs on the window server's thread, AppKit state is only touched on the main thread
@@ -158,6 +163,7 @@ static NSRect frameForDisplay(CGDirectDisplayID display) {
             CGDisplayModeRelease(mode);
             CGColorSpaceRelease(cs);
         }
+        [screen _setBackingScaleFactor:_windowServerScale()];
         if (display == mainDisplay)
             [screens insertObject:screen atIndex:0];
         else
@@ -168,6 +174,8 @@ static NSRect frameForDisplay(CGDirectDisplayID display) {
 
 -(void)_screenParametersChanged {
     [self _updateScreens];
+    for (NSWindow *window in [NSApp windows])
+        [window _screenScaleChanged];
     [[NSNotificationCenter defaultCenter] postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
 }
 
@@ -235,6 +243,10 @@ static NSRect frameForDisplay(CGDirectDisplayID display) {
 
 -(void)unhideCursor {
    _windowServerSetCursorHidden(0);
+}
+
+-(void)setCursorHiddenUntilMouseMoves:(BOOL)flag {
+   _windowServerSetCursorHiddenUntilMoved(flag);
 }
 
 // Arrow, IBeam, HorizontalResize, VerticalResize

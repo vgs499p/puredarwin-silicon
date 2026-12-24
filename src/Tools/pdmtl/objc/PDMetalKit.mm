@@ -384,6 +384,13 @@ static void cancelAppKitFrame(void *context,void *pixels) {
   return YES;
 }
 
+- (void)setSurfaceScale:(int)scale {
+  if (_framePresenter)
+    _windowServerSetPresenterScale(_framePresenter, scale);
+  else if (_wlSurface)
+    _windowServerSetSurfaceScale(_wlSurface, scale);
+}
+
 // a new device or size is a new swapchain, a new format only changes the views onto it
 - (void)configureDevice:(id)device pixelFormat:(NSUInteger)format size:(CGSize)size {
   BOOL rebuild = device != _device || size.width != _size.width || size.height != _size.height;

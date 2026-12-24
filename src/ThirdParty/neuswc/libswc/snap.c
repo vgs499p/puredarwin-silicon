@@ -2,6 +2,7 @@
 #include "compositor.h"
 #include "internal.h"
 #include "pointer.h"
+#include "scale.h"
 #include "screen.h"
 #include "seat.h"
 #include "shm.h"
@@ -39,8 +40,8 @@ cursor(uint8_t *dst, uint32_t dst_width, uint32_t dst_height,
 		return;
 	}
 
-	dst_x = pointer->cursor.view.geometry.x - screen->base.geometry.x;
-	dst_y = pointer->cursor.view.geometry.y - screen->base.geometry.y;
+	dst_x = px(pointer->cursor.view.geometry.x - screen->base.geometry.x);
+	dst_y = px(pointer->cursor.view.geometry.y - screen->base.geometry.y);
 
 	if (dst_x >= (int32_t)dst_width || dst_y >= (int32_t)dst_height ||
 	    dst_x + (int32_t)cursor_buf->width <= 0 ||
@@ -125,8 +126,8 @@ get_screen(struct screen **screen, uint32_t *width, uint32_t *height)
 
 	s = wl_container_of(swc.screens.next, s, link);
 	*screen = s;
-	*width = s->base.geometry.width;
-	*height = s->base.geometry.height;
+	*width = s->base.geometry.width * swc.scale;
+	*height = s->base.geometry.height * swc.scale;
 	return true;
 }
 

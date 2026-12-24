@@ -37,6 +37,7 @@
 , kernelArm64S8000DebugBuild
 , kernelArm64T8103Build
 , kernelArm64T8103DebugBuild
+, kernelArm64T8132Build
 , kernelArm64T8132DebugBuild
 , kernelArm64Bcm2837Build
 , kernelArm64Bcm2837DebugBuild
@@ -594,6 +595,7 @@ let
     kernel-arm64-s8000 = kernelArm64S8000Build;
     kernel-arm64-s8000-debug = kernelArm64S8000DebugBuild;
     kernel-arm64-t8103 = kernelArm64T8103Build;
+    kernel-arm64-t8132 = kernelArm64T8132Build;
     kernel-arm64-t8132-debug = kernelArm64T8132DebugBuild;
     kernel-arm64-t8103-debug = kernelArm64T8103DebugBuild;
     kernel-arm64-t8010-debug = kernelArm64T8010DebugBuild;
@@ -767,21 +769,37 @@ let
       # M1 for darwin-vm: the virt collection's kexts over the T8103 kernel, same large-memory base
       kcArm64T8132DebugBuild = boardKc "t8132" kernelArm64T8132DebugBuild {
         # the MacBook Air's Wi-Fi, on the 802.11 family
-        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" ];
+        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ];
       };
       # with the GPU's settings from Gravity Linux: GPL-2.0-only beside XNU's APSL, for your own Mac, not to be given out
       kcArm64T8132AgxBuild = boardKc "t8132" kernelArm64T8132DebugBuild {
-        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" ]
+        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ]
           ++ [ "${agxStartArm64Build}/System/Library/Extensions/PDAppleAGXStart.kext" ];
       };
       # the same with the driver Mesa talks to
-      kcArm64T8132MesaBuild = boardKc "t8132" kernelArm64T8132DebugBuild {
-        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" ]
+      kcArm64T8132MesaBuild = boardKc "t8132" kernelArm64T8132Build {
+        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ]
           ++ [
             "${agxStartArm64Build}/System/Library/Extensions/PDAppleAGXStart.kext"
             "${drmAsahiArm64Build}/System/Library/Extensions/PDDRMDri.kext"
             "${drmAsahiArm64Build}/System/Library/Extensions/PDDRMasahi.kext"
           ];
+        # the DRM driver does not fit below the kernel beside other boards' hardware, which this Mac has none of
+        omitKexts = [
+          "PDPowerVR" "PDFBSDem" "PDSun60iDisplay" "PDSun50iSD"
+          "PDTegraSDMMC" "PDTegraUSB" "PDTegraXUSB" "PDTegraDisplay"
+          "PDGadgetFamily" "PDQcomTLMM" "PDQcomGeniI2C" "PDI2CHID"
+          "IOVirtIOFamily" "IOVirtIOGPU" "IOVirtIOBlock" "IOVirtIONet" "RavynAHCIPort"
+        ];
+      };
+      # QEMU's with a stand-in for the M4's GPU: runs PDDRMasahi and Mesa, draws nothing
+      kcArm64VirtAgxFakeBuild = boardKc "virt" kernelArm64VirtBuild {
+        extraKexts = map (k: "${drmAsahiArm64Build}/System/Library/Extensions/${k}.kext") [ "PDDRMDri" "PDDRMasahi" "PDAGXFake" ];
+        omitKexts = [
+          "PDAppleAGX" "PDPowerVR" "PDFBSDem" "PDSun60iDisplay" "PDSun50iSD"
+          "PDTegraSDMMC" "PDTegraUSB" "PDTegraXUSB" "PDTegraDisplay" "PDGadgetFamily"
+          "PDQcomTLMM" "PDQcomGeniI2C" "PDI2CHID" "RavynAHCIPort"
+        ];
       };
       kcArm64T8103DebugBuild = boardKc "t8103" kernelArm64T8103DebugBuild { };
       kcArm64T8010DebugBuild = boardKc "t8010" kernelArm64T8010DebugBuild { };
@@ -922,9 +940,10 @@ let
         '';
       };
       # after the tx1 bundle's own neuswc.env, whose SWC_WAIT_HW_FB waits two minutes for a display driver
+      # and the panel's 224 pixels per inch are drawn at two pixels per point
       j713NeuswcEnv = pkgs.runCommand "puredarwin-j713-neuswc-env" { } ''
         mkdir -p $out/etc
-        printf '%s\n' 'NEUSWC_ENV="ARGON_GFX=cpu"' 'NEUSWC_LOG=/var/log/neuswc.log' > $out/etc/neuswc.env
+        printf '%s\n' 'NEUSWC_ENV="ARGON_GFX=cpu SWC_SCALE=2"' 'NEUSWC_LOG=/var/log/neuswc.log' > $out/etc/neuswc.env
       '';
       # No display driver yet, so neuswc composites on the CPU into IOGOPFramebuffer
       yogaNeuswcEnv = pkgs.runCommand "puredarwin-yoga-neuswc-env" { } ''
@@ -2780,6 +2799,7 @@ EOF
       kc-arm64-t8132-debug = kcArm64T8132DebugBuild;
       kc-arm64-t8132-agx = kcArm64T8132AgxBuild;
       kc-arm64-t8132-mesa = kcArm64T8132MesaBuild;
+      kc-arm64-virt-agx-fake = kcArm64VirtAgxFakeBuild;
       agx-start-arm64 = agxStartArm64Build;
       netboot-arm64-virt-minimal = netbootArm64VirtMinimalBuild;
       image-arm64-virt-minimal-release = imageArm64VirtMinimalReleaseBuild;

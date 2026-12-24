@@ -118,9 +118,11 @@ static const int kBodyHeight = 64;
 static void render(Decorated *d)
 {
     BOOL isDark = dark();
-    NSString *key = [NSString stringWithFormat:@"%@|%u|%d|%d", d->title ?: @"", d->width, d->active, isDark];
+    // a strip for a dense display has scale times the pixels each way, which the compositor sees by its rows
+    int scale = MAX(1, (int)[[NSScreen mainScreen] backingScaleFactor]);
+    NSString *key = [NSString stringWithFormat:@"%@|%u|%d|%d|%d", d->title ?: @"", d->width, d->active, isDark, scale];
     int w = (int)d->width, h = (int)NSWindowTitleHeight;
-    size_t stride = (size_t)w * 4, size = stride * h;
+    size_t stride = (size_t)w * scale * 4, size = stride * h * scale;
 
     if (w <= 0 || [key isEqualToString:d->drawn])
         return;
@@ -138,13 +140,15 @@ static void render(Decorated *d)
     int fh = (int)NSHeight([frame bounds]);
     unsigned char *rgba = calloc(size, 1);
     unsigned char *planes[1] = { rgba };
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes pixelsWide:w pixelsHigh:h
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:planes pixelsWide:w * scale pixelsHigh:h * scale
         bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
         bytesPerRow:(int)stride bitsPerPixel:32];
     NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
 
     [NSGraphicsContext saveGraphicsState];
     [NSGraphicsContext setCurrentContext:ctx];
+    if (scale > 1)
+        O2ContextSetBaseCTM((O2ContextRef)[ctx graphicsPort], O2AffineTransformMakeScale(scale, scale));
     // only the top of the frame lands in the strip
     O2ContextTranslateCTM((O2ContextRef)[ctx graphicsPort], 0, -(fh - h));
     [(NSThemeFrame *)frame _pdDrawFrameInContext:[ctx graphicsPort]];
@@ -176,7 +180,7 @@ static void render(Decorated *d)
     free(rgba);
 
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
-    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, w, h, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, w * scale, h * scale, (int32_t)stride, WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
     wl_buffer_add_listener(buffer, &buffer_listener, NULL);
@@ -280,6 +284,8 @@ static const struct wl_registry_listener registry_listener = { global, global_re
 {
     [[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(themeChanged:)
                                                             name:@"AppleInterfaceThemeChangedNotification" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(themeChanged:)
+                                                 name:NSApplicationDidChangeScreenParametersNotification object:nil];
     dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)wl_display_get_fd(display), 0,
                                                    dispatch_get_main_queue());
     dispatch_source_set_event_handler(src, ^{

@@ -7,6 +7,8 @@
 
 @interface CALayerContext : NSObject {
     CGRect _frame;
+    // pixels per point of the rendered image
+    CGFloat _scale;
     CGLPixelFormatObj _pixelFormat;
     CGLContextObj _glContext;
     CALayer *_layer;
@@ -23,9 +25,11 @@
 - initWithFrame:(CGRect)rect;
 
 - (void)setFrame:(CGRect)value;
+- (void)setScale:(CGFloat)scale;
+- (CGFloat)scale;
 - (void)setLayer:(CALayer *)layer;
 
-// the ES target's texture on the shared ES device, 0 on the CGL path. Its top row is the first row, over the frame size
+// the ES target's texture on the shared ES device, 0 on the CGL path. Its top row is the first row, over the frame size times the scale
 - (unsigned)GLESTexture;
 
 // the rendered frame as a dma-buf, and the swap to a released target afterwards, see CARenderer

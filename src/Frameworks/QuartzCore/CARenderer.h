@@ -12,6 +12,7 @@
     void *_glesSpare[2];
     BOOL _glesFlipped;
     CGSize _glesSize;
+    int _glesScale;
 }
 
 @property(assign) CGRect bounds;
@@ -21,6 +22,7 @@
 
 // renders with OpenGL ES 3.0 on the shared device into a texture of the given pixel size, nil when there is no ES device
 + (CARenderer *)rendererWithGLESSize:(CGSize)size;
++ (CARenderer *)rendererWithGLESSize:(CGSize)size scale:(CGFloat)scale;
 
 // the colour texture the ES renderer draws into, its name on the ES device
 - (unsigned)GLESTexture;

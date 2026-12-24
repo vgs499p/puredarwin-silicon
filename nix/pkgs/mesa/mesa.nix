@@ -196,6 +196,20 @@ stdenv.mkDerivation rec {
     mkdir -p compat/linux
     : > compat/linux/sync_file.h
     patch -p1 < ${./mesa-gravity-darwin.patch}
+    # wayland-protocols 1.49 is asked for only for version 6 of linux-dmabuf (which GPU samples a buffer).
+    # With 1.48 the version bound stays at 5, so none of these is ever sent
+    substituteInPlace meson.build \
+      --replace-fail "dependency('wayland-protocols', version : '>= 1.49'" "dependency('wayland-protocols', version : '>= 1.48'"
+    for f in src/egl/drivers/dri2/platform_wayland.c src/vulkan/wsi/wsi_common_wayland.c; do
+      substituteInPlace $f \
+        --replace-fail 'MIN2(version, ZWP_LINUX_BUFFER_PARAMS_V1_SET_SAMPLING_DEVICE_SINCE_VERSION)' 'MIN2(version, 5)' \
+        --replace-fail '#include "linux-dmabuf-v1-client-protocol.h"' '#include "linux-dmabuf-v1-client-protocol.h"
+    #ifndef ZWP_LINUX_BUFFER_PARAMS_V1_SET_SAMPLING_DEVICE_SINCE_VERSION
+    #define ZWP_LINUX_BUFFER_PARAMS_V1_SET_SAMPLING_DEVICE_SINCE_VERSION 6
+    #define ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING 2
+    #define zwp_linux_buffer_params_v1_set_sampling_device(params, device) ((void)(params), (void)(device))
+    #endif'
+    done
   '' + ''
 
     patch -p1 < ${./mesa-virgl-darwin.patch}
@@ -633,12 +647,12 @@ EOF
       --libdir=lib \
       --buildtype=release \
       -Ddefault_library=shared \
-      -Dgallium-drivers=${if withGravityDrm then "softpipe,zink" else if withAsahiDrm then "llvmpipe,softpipe,asahi,zink" else if withPanfrostDrm then "llvmpipe,softpipe,panfrost" else if withMsmDrm then "llvmpipe,softpipe,freedreno" else if withNouveauDrm && !withAmdgpuDrm then "llvmpipe,softpipe,nouveau" else if withAmdgpuDrm then "llvmpipe,softpipe,radeonsi,r600,zink${lib.optionalString withIntelDrm ",crocus,iris"}${lib.optionalString withNouveauDrm ",nouveau"}${lib.optionalString withVirgl ",virgl"}" else "llvmpipe,softpipe,virgl,zink"} \
-      -Dvulkan-drivers=${if withAmdgpuDrm then "swrast,amd${lib.optionalString withIntelDrm ",intel"}" else if withGravityDrm then "gravity" else if withAsahiDrm then "swrast,asahi" else if withMsmDrm then "swrast,freedreno" else "swrast"} \
+      -Dgallium-drivers=${if withGravityDrm then "softpipe,zink" else if withAsahiDrm then "llvmpipe,softpipe,asahi,zink" else if withPanfrostDrm then "llvmpipe,softpipe,panfrost" else if withMsmDrm then "llvmpipe,softpipe,freedreno" else if withNouveauDrm && !withAmdgpuDrm then "llvmpipe,softpipe,nouveau" else if withAmdgpuDrm then "llvmpipe,softpipe,radeonsi,r600,zink${lib.optionalString withIntelDrm ",crocus,iris"}${lib.optionalString withNouveauDrm ",nouveau"}${lib.optionalString withVirgl ",virgl"}" else if llvm == null then "softpipe,virgl,zink" else "llvmpipe,softpipe,virgl,zink"} \
+      -Dvulkan-drivers=${if withAmdgpuDrm then "swrast,amd${lib.optionalString withIntelDrm ",intel"}" else if withGravityDrm then "gravity" else if withAsahiDrm then "swrast,asahi" else if withMsmDrm then "swrast,freedreno" else if llvm == null then "" else "swrast"} \
       ${lib.optionalString withMsmDrm "-Dfreedreno-kmds=msm"} \
       ${lib.optionalString withAmdgpuDrm "-Damd-use-llvm=false"} \
       ${lib.optionalString (withIntelDrm || withAppleDrm || withPanfrostDrm) "-Dmesa-clc=system"} \
-      ${lib.optionalString (withAppleDrm || withPanfrostDrm) "-Dprecomp-compiler=system --wrap-mode=nodownload"} \
+      ${lib.optionalString (withAppleDrm || withPanfrostDrm) "-Dprecomp-compiler=system --wrap-mode=nodownload${lib.optionalString withGravityDrm " -Dhk-gpu-busy-counters=false"}"} \
       -Dplatforms=${if withX11 then "x11,wayland" else "wayland"} \
       -Dopengl=true \
       -Dgles1=disabled \

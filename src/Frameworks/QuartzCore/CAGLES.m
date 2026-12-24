@@ -16,6 +16,7 @@
 
 struct CAGLESTarget {
    int width,height;
+   int scale;
    int flipped;
    // the colour texture as a dma-buf, made when it is first shown
    struct O2GLESDMABuf dmabuf;
@@ -321,9 +322,15 @@ int CAGLESTargetRead(CAGLESTarget *target,void *rgba) {
    return 1;
 }
 
+void CAGLESTargetSetScale(CAGLESTarget *target,int scale) {
+   if(target!=NULL)
+    target->scale=scale;
+}
+
 int CAGLESBegin(CAGLESTarget *target) {
    const struct O2GLESFunctions *f;
-   float w=target->width,h=target->height,n=-1000,far=1000;
+   int scale=target->scale>0?target->scale:1;
+   float w=(float)target->width/scale,h=(float)target->height/scale,n=-1000,far=1000;
    float yscale=target->flipped?-1:1;
 
    // each frame of a layer tree asks whether the GPU was reset, the target and programs are then made again

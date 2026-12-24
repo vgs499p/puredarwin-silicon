@@ -176,8 +176,8 @@ primary_plane_initialize(struct primary_plane *plane, struct mode *mode)
 	plane->mode = *mode;
 #else
 	view_initialize(&plane->view, &view_impl);
-	plane->view.geometry.width = mode->width;
-	plane->view.geometry.height = mode->height;
+	plane->view.geometry.width = mode->width / swc.scale;
+	plane->view.geometry.height = mode->height / swc.scale;
 	plane->mode = *mode;
 #endif
 	plane->swc_listener.notify = &handle_swc_event;

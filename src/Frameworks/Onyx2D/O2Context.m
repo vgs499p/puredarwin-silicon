@@ -1450,6 +1450,15 @@ void O2ContextSetCTM(O2ContextRef self,O2AffineTransform matrix) {
 
 static char deviceTransformKey;
 
+O2Float O2ContextGetBaseScale(O2ContextRef self) {
+   if(self==nil || objc_getAssociatedObject(self,&deviceTransformKey)==nil)
+    return 1;
+
+   O2AffineTransform base=self->_userToDeviceTransform;
+
+   return sqrt(fabs(base.a*base.d-base.b*base.c));
+}
+
 // the base goes between the user CTM and the surface's own transform (the builtin context's flip),
 // which is what the gstate's device transform adds to the user CTM when the base is first set
 void O2ContextSetBaseCTM(O2ContextRef self,O2AffineTransform matrix) {

@@ -284,17 +284,21 @@ screen_set_mode(struct screen *screen, const struct mode *mode)
 	(void)mode;
 	return false;
 #else
+	const uint32_t old_scale = swc.scale;
+
 	// the displays past the first have the one mode their framebuffer is in
 	if (screen->id != 0 || !fb_set_mode(mode->fb_id))
 		return false;
 	screen->planes.primary.mode = *mode;
-	view_set_size(&screen->planes.primary.view, swc_fb.width, swc_fb.height);
-	screen->base.geometry.width = swc_fb.width;
-	screen->base.geometry.height = swc_fb.height;
+	view_set_size(&screen->planes.primary.view, swc_fb.width / swc.scale, swc_fb.height / swc.scale);
+	screen->base.geometry.width = swc_fb.width / swc.scale;
+	screen->base.geometry.height = swc_fb.height / swc.scale;
 	compositor_screen_resized(screen);
 	layer_shell_screen_resized(screen);
 	screen_update_usable_geometry(screen);
 	screens_update_pointer_region();
+	if (swc.scale != old_scale && swc.seat && swc.seat->pointer)
+		pointer_rescale(swc.seat->pointer);
 	wl_list_for_each(output, &screen->outputs, link)
 		output_send_current(output);
 	if (screen->handler->geometry_changed)

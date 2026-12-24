@@ -61,6 +61,8 @@ struct pointer {
 
 		/* Used for cursors set with pointer_set_cursor */
 		struct wld_buffer *internal_buffer;
+		/* how many of its pixels make a point */
+		uint32_t internal_scale;
 
 		struct {
 			int32_t x, y;
@@ -88,6 +90,9 @@ void
 pointer_set_focus(struct pointer *pointer, struct compositor_view *view);
 void
 pointer_set_region(struct pointer *pointer, pixman_region32_t *region);
+// the display's scale changed, the cursor is drawn again for it
+void
+pointer_rescale(struct pointer *pointer);
 void
 pointer_set_cursor(struct pointer *pointer, uint32_t id);
 

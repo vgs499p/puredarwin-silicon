@@ -417,6 +417,25 @@ let
     libdrmAmdgpu = libdrmDriArm64Build;
     mesaClcTools = mesaGravityNativeTools;
   };
+  pdgltriGravityArm64Build = mkArm64Build ./pkgs/gpu/pdgltri.nix { mesa = mesaGravityArm64Build; };
+  # beside the image's own Mesa: programs use it through pd-gpu, which sets DYLD_LIBRARY_PATH
+  gravityGlArm64Bundle = pkgs.runCommand "puredarwin-gravity-gl-arm64" {
+    meta.license = pkgs.lib.licenses.mit;
+  } ''
+    G=$out/usr/local/gravity
+    mkdir -p $G/lib $G/bin $G/share/vulkan/icd.d $out/usr/bin $out/etc
+    cp -P ${mesaGravityArm64Build}/usr/lib/*.dylib $G/lib/
+    # OpenGL (zink) opens Vulkan by its @rpath name, and is given this folder only
+    ln -s /usr/lib/libvulkan.1.dylib $G/lib/libvulkan.1.dylib
+    [ ! -d ${mesaGravityArm64Build}/usr/share/drirc.d ] || cp -r --no-preserve=mode ${mesaGravityArm64Build}/usr/share/drirc.d $G/share/
+    sed 's|"/usr/lib/|"/usr/local/gravity/lib/|' ${mesaGravityArm64Build}/usr/share/vulkan/icd.d/gravity_icd*.json \
+      > $G/share/vulkan/icd.d/gravity_icd.json
+    grep -q '"/usr/local/gravity/lib/libvulkan_gravity.dylib"' $G/share/vulkan/icd.d/gravity_icd.json
+    cp ${pdgltriGravityArm64Build}/usr/sbin/pdgltri $G/bin/
+    cp ${../src/Userspace/pd-gpu/pd-gpu} $out/usr/bin/pd-gpu
+    cp ${../src/Userspace/pd-gpu/pd-gpu.env} $out/etc/pd-gpu.env
+    chmod 755 $out/usr/bin/pd-gpu
+  '';
   pdgltriMsmArm64Build = mkArm64Build ./pkgs/gpu/pdgltri.nix { mesa = mesaMsmArm64Build; };
   # gallium panfrost for the h616/h618 mali-g31 on PDDRMpanfrost
   mesaPanfrostNativeTools = pkgs.callPackage ./pkgs/mesa/mesa-pvr-native-tools.nix {
@@ -2216,6 +2235,7 @@ EOF
   # Apple M1 (T8103) - Mac mini, for darwin-vm's qemu
   kernelArm64T8103Build = boardKernels.t8103.release;
   kernelArm64T8103DebugBuild = boardKernels.t8103.debug;
+  kernelArm64T8132Build = boardKernels.t8132.release;
   kernelArm64T8132DebugBuild = boardKernels.t8132.debug;
   kernelArm64Sc8280xpBuild = boardKernels.sc8280xp.release;
   kernelArm64Sc8280xpDebugBuild = boardKernels.sc8280xp.debug;
@@ -2246,7 +2266,7 @@ EOF
       "IO80211Family.kext" "PDQwx.kext"
       "PDTegraSDMMC.kext" "PDSun50iSD.kext"
       "PDI2CFamily.kext" "PDQcomTLMM.kext" "PDQcomGeniI2C.kext" "PDGadgetFamily.kext" "PDQcomUSB.kext" "PDTegraUSB.kext" "PDI2CHID.kext"
-      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext" "PDApplePCIe.kext"
+      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext" "PDApplePCIe.kext" "PDAppleSMCBattery.kext"
       "PDPowerVR.kext" "PDSun60iDisplay.kext" "PDTegraDisplay.kext" "PDTegraXUSB.kext" "PDUSBNCM.kext"
       # the bundle ids Inferno's s8000 kernel patcher looks up
       "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
@@ -2259,7 +2279,7 @@ EOF
       "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
       "PDTegraSDMMC.kext" "PDSun50iSD.kext"
       "PDI2CFamily.kext" "PDQcomTLMM.kext" "PDQcomGeniI2C.kext" "PDGadgetFamily.kext" "PDQcomUSB.kext" "PDTegraUSB.kext" "PDI2CHID.kext"
-      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext" "PDApplePCIe.kext"
+      "PDQcomSDHCI.kext" "PDUZ801LED.kext" "PDAdreno.kext" "PDQcomWCNSS.kext" "PDFBSDwcn36xx.kext" "PDAppleMTP.kext" "PDAppleUSB.kext" "PDAppleNVMe.kext" "PDAppleAGX.kext" "PDApplePCIe.kext" "PDAppleSMCBattery.kext"
       "PDPowerVR.kext" "PDSun60iDisplay.kext" "PDTegraDisplay.kext" "PDTegraXUSB.kext" "PDUSBNCM.kext"
       "IOPCIFamily.kext" "IOStorageFamily.kext" "IOCDStorageFamily.kext"
       "IODVDStorageFamily.kext" "IOBDStorageFamily.kext" "IOVirtIOFamily.kext"
@@ -2780,6 +2800,8 @@ in
     mesaAsahiArm64Build
     mesaGravityArm64Build
     mesaGravityNativeTools
+    pdgltriGravityArm64Build
+    gravityGlArm64Bundle
     mesaNouveauArm64Build
     tx1GlRootArm64Bundle
     pdgltriNouveauArm64Build
@@ -2871,6 +2893,7 @@ in
     kernelArm64S8000DebugBuild
     kernelArm64T8103Build
     kernelArm64T8103DebugBuild
+    kernelArm64T8132Build
     kernelArm64T8132DebugBuild
     kernelArm64Bcm2837Build
     kernelArm64Bcm2837DebugBuild
