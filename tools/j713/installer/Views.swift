@@ -146,7 +146,8 @@ struct Banner: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.headline)
                 ProgressView(value: value)
-                Text("Keep the lid open until this is done.").font(.callout).foregroundStyle(.secondary)
+                Text(installer.downloading ? "This can take a while. If you quit, it goes on from here next time." : "Keep the lid open until this is done.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             .card()
         case .done(let text):
@@ -163,17 +164,22 @@ struct ReleaseRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(installer.release.map { "PureDarwin \($0.version)" } ?? "No release chosen").font(.headline)
+                Text(installer.release.map { "PureDarwin \($0.version)" } ?? "Get PureDarwin first").font(.headline)
                 Text(detail).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
             Button("Choose…") { installer.chooseRelease() }.disabled(installer.working)
+                .help("Use a release folder that is on this Mac already")
+            let download = Button(installer.release == nil ? "Download" : "Get Newest") { Task { await installer.download() } }
+                .disabled(installer.working || installer.status?.supported != true)
+                .help("Gets the newest release from GitHub")
+            if installer.release == nil { download.buttonStyle(.borderedProminent) } else { download }
         }
         .card()
     }
 
     private var detail: String {
-        guard let release = installer.release else { return "Choose the folder with the PureDarwin files." }
+        guard let release = installer.release else { return "Download the newest release from GitHub." }
         return release.gplAddon ? "Has the GPU add-on: for this Mac only, do not share it." : release.folder.lastPathComponent
     }
 }

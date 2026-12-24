@@ -1,0 +1,25 @@
+PureDarwin @VERSION@ for the 13-inch MacBook Air with M4
+
+An experiment. It comes without any warranty and can fail in ways that need the disk to be set up again.
+Install it with the PureDarwin Installer app: https://github.com/vgs499p/puredarwin-silicon
+
+Who made it
+  An unofficial fork of PureDarwin (https://github.com/PureDarwin/PureDarwin). Almost everything in it is PureDarwin's
+  work. The Mac drivers, the loader changes, the changes for high resolution screens and the installer are this fork's.
+  Not made or supported by the PureDarwin project, Gravity Linux or Apple.
+
+Source code
+  All of PureDarwin and this fork, exactly as built, with a kernel that contains Apple's open source code under the
+  Apple Public Source License 2.0:
+    https://github.com/vgs499p/puredarwin-silicon/tree/@VERSION@
+  The GPL and LGPL programs in root.img and ramdisk.img, with patches and build scripts:
+    puredarwin-2026.12.1-sources.tar.zst at
+    https://github.com/vgs499p/puredarwin-silicon/releases/tag/@VERSION@
+  m1n1.bin and boot.bin (m1n1: GPL-2.0 and MIT; U-Boot: GPL-2.0-or-later; device tree: GPL-2.0-or-later OR MIT):
+    gravity-bootloader-1.6.1-118.gravity.fc44.src.rpm, uboot-tools-2026.07-209.gravity.fc44.src.rpm and m1n1_patch.py at
+    https://github.com/vgs499p/gentoo-m4/releases/tag/v20261211.1
+    Only the picture in them was changed after that, by tools/j713/bootlogo.py in the source above.
+
+Licences
+  Each part has its own. In PureDarwin they are listed in /usr/share/licenses/NOTICE, with the full texts beside it.
+  There is no firmware from Apple or Broadcom in these files. The installer copies it from the Mac's own macOS.

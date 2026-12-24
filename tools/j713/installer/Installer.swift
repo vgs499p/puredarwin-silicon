@@ -38,14 +38,20 @@ final class Installer: ObservableObject {
     @Published var asking: Action?
     @Published var log: [String] = []
     @Published var showLog = false
+    /// Nothing is lost if the app quits now: the next download goes on where this one was.
+    private(set) var downloading = false
 
     let tool: Tool
     let program: EngineProgram
+    /// Where downloads go.
+    let releases: URL
     private let defaults: UserDefaults
     private var engine: Engine?     // stays after an install, so that it can shut the Mac down
 
-    init(tool: Tool = .bundled, program: EngineProgram = .bundled, defaults: UserDefaults = .standard) {
+    init(tool: Tool = .bundled, program: EngineProgram = .bundled, defaults: UserDefaults = .standard,
+         releases: URL = .applicationSupportDirectory.appending(path: "PureDarwin Installer")) {
         self.tool = tool
+        self.releases = releases
         self.program = program
         self.defaults = defaults
         if let path = defaults.string(forKey: "release") { release = Release(folder: URL(filePath: path)) }
@@ -68,15 +74,16 @@ final class Installer: ObservableObject {
         ]
     }
 
-    /// The most GB PureDarwin can get. Its files are prepared in macOS first, so about as much has to stay free there.
+    /// The most GB PureDarwin can get. Its files are prepared in macOS first, so about as much has to stay free there,
+    /// and a release that is not here yet needs room too.
     var room: Double {
-        let most = Double(disk?.room?.maximumBytes ?? 0) / 1e9
+        let most = Double(disk?.room?.maximumBytes ?? 0) / 1e9 - (release == nil ? 3 : 0)
         return min(most, (most + 11) / 2, Self.biggest).rounded(.down)
     }
 
     private var noRoom: String {
         let why = disk?.room?.unavailableReason ?? "PureDarwin needs 5 GB, and macOS can give up \(Int(max(room, 0))) GB."
-        return "\(why) To install, macOS needs about 14 GB free."
+        return "\(why) To install, macOS needs about \(release == nil ? 17 : 14) GB free."
     }
 
     /// A first install that stopped half way. The tool cannot see it, because its boot partition is not there yet.
@@ -124,6 +131,25 @@ final class Installer: ObservableObject {
         release = found
         phase = .idle
         defaults.set(folder.path, forKey: "release")
+    }
+
+    /// The newest release from GitHub. pdm4.py finds it, checks it and unpacks it; one that is here already is used again.
+    func download() async {
+        guard !working else { return }
+        downloading = true
+        defer { downloading = false }
+        await work("Looking for the newest PureDarwin", done: "The newest PureDarwin is here.") {
+            let folder = Found()
+            try await self.tool.run(["download", self.releases.path]) { line in
+                if case .folder(let path) = line { await folder.set(path) }
+                await self.show(line)
+            }
+            guard let path = await folder.id, let new = Release(folder: URL(filePath: path)) else {
+                throw ToolError(message: "The download is not a PureDarwin release for this Mac.")
+            }
+            self.release = new
+            self.defaults.set(path, forKey: "release")
+        }
     }
 
     func perform(_ action: Action, password: String = "") async {
@@ -274,7 +300,7 @@ final class Installer: ObservableObject {
         switch line {
         case .progress(let value, let title): phase = .working(title, value > 0 && value < 1 ? value : nil)
         case .text(let text): log.append(text)
-        case .exit, .found: break
+        case .exit, .found, .folder: break
         }
     }
 }

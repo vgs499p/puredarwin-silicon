@@ -23,10 +23,10 @@ struct PureDarwinInstallerApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var installer: Installer?
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { installer?.working != true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { installer?.working != true || installer?.downloading == true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard installer?.working == true else { return .terminateNow }
+        guard let installer, installer.working, !installer.downloading else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "PureDarwin Installer is still working."
         alert.informativeText = "Wait until it is done, so that PureDarwin is not left half written."

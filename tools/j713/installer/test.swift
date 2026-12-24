@@ -12,6 +12,14 @@ with open(me / "calls", "a") as f:
     f.write(json.dumps([args, os.environ.get("SUDO_USER", ""), os.environ.get("PDM4_PROGRESS")]) + "\n")
 if args[0] == "status":
     print((me / "status.json").read_text())
+elif args[0] == "download":
+    print("@progress 0.400 Downloading PureDarwin v27")
+    if (me / "offline").exists():
+        sys.exit("pdm4: the download stopped (no route); try again, it goes on where it was")
+    new = Path(args[1]) / "PureDarwin j713 v27"
+    new.mkdir(parents=True, exist_ok=True)
+    (new / "release.json").write_text('{"format": 1, "board": "j713", "version": "v27", "files": {}}')
+    print(f"@folder {new}")
 elif args[0] == "remove":
     print("@found E3F5511C-0000-41B5-AFC3-57EF62EB407F")
 elif args[0] == "package":
@@ -150,6 +158,20 @@ struct Tests {
         check(installer.log == ["wrote ' $HOME `x` \" ok"], "\(installer.log)")
         let call = try calls().dropLast().last!
         check(call.contains(#"["finish", "--yes", "--release", ""#) && call.contains("it's a test") && call.contains(NSUserName()), call)
+
+        // downloading: as the user, into the app's own folder, and the release it brings is used from then on
+        let fresh = Installer(tool: tool, program: program, defaults: UserDefaults(suiteName: "pd-installer-fresh-\(getpid())")!, releases: work.appending(path: "kept here"))
+        defer { UserDefaults.standard.removePersistentDomain(forName: "pd-installer-fresh-\(getpid())") }
+        await fresh.refresh()
+        try write("offline", "")
+        await fresh.download()
+        check(fresh.phase == .failed("The download stopped (no route); try again, it goes on where it was") && fresh.release == nil && !fresh.downloading, "\(fresh.phase)")
+        try remove("offline")
+        await fresh.download()
+        check(fresh.phase == .done("The newest PureDarwin is here.") && fresh.release?.version == "v27" && fresh.ready, "\(fresh.phase)")
+        let got = try calls().last { $0.contains("download") }!
+        check(got.contains("kept here") && !got.contains(NSUserName() + "\", \"1"), got)
+        check(ToolLine("@folder /a b/c") == .folder("/a b/c") && ToolLine("@folder up") == .text("@folder up"), "folder")
 
         // each action asks for what it says
         for (action, words) in [(Installer.Action.update, #"["update", "--repair", "--release""#), (.reinstall, #"["finish", "--yes", "--replace", "--release""#),

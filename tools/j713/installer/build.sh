@@ -17,7 +17,7 @@ iconutil -c icns "$work/AppIcon.iconset" -o "$new/Contents/Resources/AppIcon.icn
 # the part that changes partitions and finishes in Recovery: a GPL program of its own, with its source inside
 "$here/../../../addons-gpl/PureDarwinRecovery/build.sh" "$new/Contents/Resources/AppIcon.icns" "$new/Contents/Resources"
 cp "$here/Info.plist" "$new/Contents/"
-cp "$here/../pdm4.py" "$here/../bootlogo.py" "$here/../tpfw.py" "$here/../wififw.py" "$new/Contents/Resources/tool/"
+cp "$here/../pdm4.py" "$here/../bootlogo.py" "$here/../pdfetch.py" "$here/../tpfw.py" "$here/../wififw.py" "$new/Contents/Resources/tool/"
 cp "$here/../LICENSING.md" "$here/../../../LICENSES/MPL-2.0.txt" "$here/../../../LICENSES/BSD-2-Clause.txt" "$new/Contents/Resources/"
 codesign --force --sign - "$new"
 rm -rf "$app"

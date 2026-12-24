@@ -771,8 +771,16 @@ let
         # the MacBook Air's Wi-Fi, on the 802.11 family
         extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ];
       };
+      # other boards' hardware, which this Mac has none of; with the DRM driver there is no room for it either
+      kextsNotInJ713 = [
+        "PDPowerVR" "PDFBSDem" "PDSun60iDisplay" "PDSun50iSD"
+        "PDTegraSDMMC" "PDTegraUSB" "PDTegraXUSB" "PDTegraDisplay"
+        "PDGadgetFamily" "PDQcomTLMM" "PDQcomGeniI2C" "PDI2CHID"
+        "IOVirtIOFamily" "IOVirtIOGPU" "IOVirtIOBlock" "IOVirtIONet" "RavynAHCIPort"
+      ];
       # the one releases have: nothing from addons-gpl/ in it
       kcArm64T8132ReleaseBuild = boardKc "t8132" kernelArm64T8132Build {
+        omitKexts = kextsNotInJ713;
         extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ];
       };
       # with the GPU's settings from Gravity Linux: GPL-2.0-only beside XNU's APSL, for your own Mac, not to be given out
@@ -788,13 +796,7 @@ let
             "${drmAsahiArm64Build}/System/Library/Extensions/PDDRMDri.kext"
             "${drmAsahiArm64Build}/System/Library/Extensions/PDDRMasahi.kext"
           ];
-        # the DRM driver does not fit below the kernel beside other boards' hardware, which this Mac has none of
-        omitKexts = [
-          "PDPowerVR" "PDFBSDem" "PDSun60iDisplay" "PDSun50iSD"
-          "PDTegraSDMMC" "PDTegraUSB" "PDTegraXUSB" "PDTegraDisplay"
-          "PDGadgetFamily" "PDQcomTLMM" "PDQcomGeniI2C" "PDI2CHID"
-          "IOVirtIOFamily" "IOVirtIOGPU" "IOVirtIOBlock" "IOVirtIONet" "RavynAHCIPort"
-        ];
+        omitKexts = kextsNotInJ713;
       };
       # QEMU's with a stand-in for the M4's GPU: runs PDDRMasahi and Mesa, draws nothing
       kcArm64VirtAgxFakeBuild = boardKc "virt" kernelArm64VirtBuild {

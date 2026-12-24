@@ -48,6 +48,22 @@ Then put everything in one folder, which is what the app installs from:
 `@ROOT@` stays as it is: the installer puts the root partition there. The GPU driver is a
 [GPL add-on](../../addons-gpl/PDAppleAGXStart/README.md) and is left out here. A kernel with it is for your own Mac only.
 
+## Publish a release
+
+The kernel must be the one without the add-on, `nix build .#kc.arm64.t8132-release.release`, and the root image must not
+have Firefox in it (its name has rules of its own). Work through this list:
+
+1. Commit everything the build was made from, and tag it with the version. The licences want exactly that source to be
+   public. If it is not what the default branch has, tag a branch of its own.
+2. Put [RELEASE.txt](RELEASE.txt), with the version filled in, into the root image as `/usr/share/licenses/FORK.txt`
+   (`desktop_root.py --update ... --add`).
+3. `nix build .#image-arm64-sc8280xp.sources` makes the archive of GPL and LGPL sources. Compare it with
+   `/usr/share/licenses/SOURCE` in the root image, and publish it under the name that file gives.
+4. `python3 tools/j713/pdm4.py pack out-j713/PureDarwin-v1 out-j713` makes the one file for GitHub. It refuses a kernel with
+   the add-on. Look through what is in it for anything private.
+5. Upload the file, the source archive and the installer app (`PureDarwin-Installer.zip`) to a release with that tag. Only
+   then add what `pack` printed to the top of [releases.json](releases.json): that is what makes the app offer it.
+
 ## Try a change without reinstalling
 
     sudo tools/j713/pdm4.py update --kernel result-boot/kernel          # keeps a backup of what it replaces

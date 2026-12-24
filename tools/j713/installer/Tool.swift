@@ -57,6 +57,8 @@ enum ToolLine: Equatable, Sendable {
     case exit(Int32)
     /// The installation that the tool, as root, is certain is PureDarwin's.
     case found(String)
+    /// The release folder it downloaded.
+    case folder(String)
     case text(String)
 
     init(_ line: String) {
@@ -67,6 +69,8 @@ enum ToolLine: Equatable, Sendable {
             self = .exit(code)
         } else if words.count == 2, words[0] == "@found", UUID(uuidString: String(words[1])) != nil {
             self = .found(String(words[1]))
+        } else if line.hasPrefix("@folder /") {
+            self = .folder(String(line.dropFirst(8)))
         } else {
             self = .text(line)
         }

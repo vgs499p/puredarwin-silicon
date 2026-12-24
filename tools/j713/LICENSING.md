@@ -68,7 +68,20 @@ out:
   own macOS; the file also holds that Mac's Wi-Fi address.
 - Gravity Linux's logo, which the m1n1 in gentoo-m4's boot stages shows at startup. `pdm4.py release` replaces it with
   PureDarwin's (`bootlogo.py`) and checks that every other byte is the known good one.
-- m1n1, U-Boot and the device tree (`m1n1.bin`, `boot.bin`, `*.dtb`): GPL-2.0-or-later, MIT and
+- m1n1, U-Boot and the device tree as files in git (`m1n1.bin`, `boot.bin`, `*.dtb`): GPL-2.0-or-later, MIT and
   BSD. Get them, with their source, from their own projects.
-- Built kernels, RAM disks and loaders. A build combines code under several licences, so
-  publishing one needs its own check, see NOTICE section 2.
+- Built kernels, RAM disks and loaders.
+
+## Published releases
+
+A build combines code under several licences (NOTICE, section 2). A release therefore has:
+
+- a kernel with nothing from `addons-gpl/` or drm-kmod in it. Its parts are under the APSL-2.0, MPL-2.0, BSD and MIT
+  licences. GPL-2.0-only code cannot be put in one program with APSL-2.0 code and given to others;
+- a root image made from PureDarwin's own release, whose GPL and LGPL programs are separate programs. Their source goes
+  out with every release, and the image's `/usr/share/licenses` says what is under which licence;
+- the boot stages, separate programs too, with a link to their source;
+- a tag on the exact source of everything else;
+- [RELEASE.txt](RELEASE.txt), which says all this to whoever has only the files.
+
+This is how the licences were read here. It is not legal advice.

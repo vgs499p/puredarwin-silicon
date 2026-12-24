@@ -13,6 +13,8 @@ A release folder holds one checked set of all those files; the Mac app (tools/j7
 
     pdm4.py release --loader F --kernel F --ramdisk F --root-image F --stage1 F --stage2 F \\
         --boot-args "-v @ROOT@ cpus=10" --version V OUT
+    pdm4.py pack RELEASE_FOLDER OUT         (one file for GitHub, and its entry for releases.json)
+    pdm4.py download DEST                   (the newest release from GitHub, as such a folder)
     pdm4.py status [--json]
     pdm4.py package --release DIR OUT
     sudo pdm4.py finish --release DIR [--replace]       (root partition, then the boot files for it)
@@ -53,6 +55,7 @@ import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import bootlogo  # noqa: E402
+import pdfetch  # noqa: E402
 import tpfw  # noqa: E402
 import wififw  # noqa: E402
 
@@ -187,6 +190,32 @@ def load_release(folder):
             die(f"{name} in the release is not the known-good {stage}")
     check_release_args((folder / "boot-args.txt").read_text())
     return info
+
+
+def cmd_pack(args):
+    """Only what may be given to others: no GPL add-on in the kernel."""
+    info = load_release(args.release)
+    if info["gpl_addon"] or GPL_ADDON in (args.release / "kernel").read_bytes():
+        die("the kernel holds the GPL add-on, so this release is for your own Mac only (LICENSING.md)")
+    notice = (pathlib.Path(__file__).resolve().parent / "RELEASE.txt").read_text().replace("@VERSION@", info["version"])
+    args.out.mkdir(parents=True, exist_ok=True)
+    try:
+        archive, entry = pdfetch.pack(args.release, info, notice, args.out, (RELEASE, *RELEASE_FILES))
+    except pdfetch.Problem as e:
+        die(str(e))
+    print(f"{archive}\nfor releases.json, first in \"{BOARD}\":\n{pdfetch.entry_text(entry)}")
+
+
+def cmd_download(args):
+    if os.geteuid() == 0:
+        die("download does not need root; run it without sudo")
+    try:
+        folder, new = pdfetch.download(BOARD, args.dest, (RELEASE, *RELEASE_FILES), load_release, progress)
+    except pdfetch.Problem as e:
+        die(str(e))
+    print(f"{'downloaded' if new else 'already here, and the newest'}: {folder}")
+    if os.environ.get("PDM4_PROGRESS"):
+        print(f"@folder {folder}", flush=True)
 
 
 def use_release(args, root):
@@ -1130,6 +1159,15 @@ def main():
     p.add_argument("--version", required=True)
     p.add_argument("out", type=pathlib.Path)
     p.set_defaults(func=cmd_release)
+    p = sub.add_parser("pack", help="make one file of a release folder, for GitHub")
+    p.add_argument("release", type=pathlib.Path)
+    p.add_argument("out", type=pathlib.Path)
+    p.set_defaults(func=cmd_pack)
+
+    p = sub.add_parser("download", help="get the newest release from GitHub")
+    p.add_argument("dest", type=pathlib.Path)
+    p.set_defaults(func=cmd_download)
+
     p = sub.add_parser("finish", help="add the root partition and point the boot files at it (sudo)")
     p.add_argument("--release", type=pathlib.Path, required=True)
     p.add_argument("--replace", action="store_true", help="erase PureDarwin's root partition and install it again")

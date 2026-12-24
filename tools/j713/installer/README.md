@@ -6,8 +6,8 @@ logs. It does everything that macOS can do. One last step happens in macOS Recov
     tools/j713/installer/build.sh          # out-j713/PureDarwin Installer.app
     tools/j713/installer/test.sh           # no root, no disks; a folder as argument gets pictures
 
-Apple's command line tools are enough, Xcode is not needed. The app is signed for this Mac only: to give
-it to others it needs a Developer ID signature and notarization.
+Apple's command line tools are enough, Xcode is not needed. The app has no Developer ID signature, so
+macOS blocks a copy that came through a browser. One fetched with `curl` opens.
 
 ## How it works
 
@@ -31,17 +31,23 @@ Install and Remove ask for the Mac's password in the app, because Apple's startu
 to PureDarwin Recovery and `sudo` through pipes. It is never an argument, in the environment, in a file or in the log.
 Update, Repair and Reinstall use macOS's own password window, and there the app never sees it.
 
-## Release folders
+## Getting a release
 
-The app installs from a folder made by `pdm4.py release`, which lists every file with its SHA-256 in
-`release.json`. All of them are checked before anything is written. No Apple firmware is in it. The
-folder is not signed yet, so the checksums catch damage, not somebody who changed the files on purpose.
+**Download** runs `pdm4.py download`. It reads [releases.json](../releases.json) from this repository, takes the first
+release for this Mac, and downloads its one file from GitHub to `~/Library/Application Support/PureDarwin Installer`. If the
+download stops, the next try goes on from there. The file must have the SHA-256 in the list. Older releases stay in that
+folder until you delete them.
+
+**Choose** takes a folder made by `pdm4.py release` instead.
+
+Either way `release.json` in the folder lists every file with its SHA-256, and all of them are checked before anything is
+written. No Apple firmware is in it. There is no signature yet: whoever can change this repository can change what the
+app installs.
 
 ## Limits
 
-* Installing needs about 14 GB free in macOS, an internet connection (a part of macOS comes from Apple),
+* Installing needs about 14 GB free in macOS, 3 GB more for the download, an internet connection (a part of macOS comes from Apple),
   `/usr/bin/python3` (Apple's command line tools) and e2fsprogs (`brew install e2fsprogs`).
-* It does not download releases: there are none to publish until the licensing of a build is settled.
 * A new desktop needs Reinstall, which erases PureDarwin's partition. Update keeps it, but only changes the kernel and
   the other boot files.
 * The steps as root run the copies inside the app, which the user's own programs can change,

@@ -58,17 +58,23 @@ Then it does not start there yet, and you can change that:
   <img alt="The installer app: install, finish in Recovery, use PureDarwin" src="docs/images/installer.png" width="420">
 </picture>
 
-**There is nothing to download yet**, and the installer app has not been tried on a real disk yet, only in tests. To try it on
-a Mac from the list, build it yourself. The first build can take hours:
+**Only for the 13-inch MacBook Air with M4, and only if you can live with it going wrong.** The app has not installed a real
+Mac yet, only made-up disks in tests. If you want to be among the first, have a backup and tell us how it went.
 
-1. Install [Nix](https://nixos.org/download/) and e2fsprogs (`brew install e2fsprogs`), and have about 14 GB free after
-   building.
-2. Build PureDarwin and put it in a release folder, as [Build a release](tools/j713/README.md#build-a-release) describes.
-3. Build the installer app with `tools/j713/installer/build.sh`, open it and press **Install**. It makes room next to
-   macOS and adds PureDarwin.
-4. Shut down, hold the power button and choose PureDarwin. A window in Recovery does the last step.
+1. Get Apple's command line tools (`xcode-select --install`) and e2fsprogs (`brew install e2fsprogs`), and have about
+   17 GB free.
+2. Get the installer app. In Terminal:
 
-The same app updates, repairs and removes PureDarwin and saves its logs.
+       curl -fL https://github.com/vgs499p/puredarwin-silicon/releases/latest/download/PureDarwin-Installer.zip -o /tmp/pd.zip && ditto -x -k /tmp/pd.zip ~/Applications && open ~/Applications/"PureDarwin Installer.app"
+
+   It is not signed with an Apple developer account, so macOS blocks it if you download it with a browser.
+3. Press **Download**. It gets the newest PureDarwin from [the releases](https://github.com/vgs499p/puredarwin-silicon/releases),
+   about 0.5 GB, and checks every file.
+4. Press **Install**. It makes room next to macOS and adds PureDarwin.
+5. Shut down, hold the power button and choose PureDarwin. A window in Recovery does the last step.
+
+The same app updates, repairs and removes PureDarwin and saves its logs. To build everything yourself, see
+[Build a release](tools/j713/README.md#build-a-release).
 
 ## Questions
 
@@ -77,8 +83,9 @@ default. Hold the power button when you turn it on to choose macOS.
 
 **Can I remove it?** Yes, with **Remove** in the installer app. That gives the space back to macOS.
 
-**Why is there no download?** A finished build combines code under several licences. Which build may be given to others is
-still being worked out, most of all for the GPU.
+**Does the download use the GPU?** No, the CPU draws the desktop. The GPU code comes from Gravity Linux under the GPL, which
+does not allow it inside a finished kernel next to Apple's code. Its [source](addons-gpl) is here, and a kernel you build
+for your own Mac can have it.
 
 **Is there anything from Apple in here?** Only source code that Apple published under its open source licence. Firmware for
 Wi-Fi and the trackpad is copied from your own macOS when you install, and is never in this repository.
