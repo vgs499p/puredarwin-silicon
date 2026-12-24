@@ -10,13 +10,14 @@ struct MacStatus: Decodable, Equatable, Sendable {
     var model: String
     var supported: Bool
     var macos: String
-    var gravity: Bool
     var e2fsprogs: Bool
     var power: Bool
     var battery: Int
     var state: Install
     var esp: String
     var root: String
+    /// The startup volume in front of PureDarwin's boot partition, as the engine names installations.
+    var group: String
     var rootBytes: Int64
     var roomBytes: Int64
     var macFreeBytes: Int64
@@ -54,6 +55,8 @@ struct ToolError: LocalizedError, Equatable {
 enum ToolLine: Equatable, Sendable {
     case progress(Double, String)
     case exit(Int32)
+    /// The installation that the tool, as root, is certain is PureDarwin's.
+    case found(String)
     case text(String)
 
     init(_ line: String) {
@@ -62,6 +65,8 @@ enum ToolLine: Equatable, Sendable {
             self = .progress(min(max(value, 0), 1), String(words[2]))
         } else if words.count == 2, words[0] == "@exit", let code = Int32(words[1]) {
             self = .exit(code)
+        } else if words.count == 2, words[0] == "@found", UUID(uuidString: String(words[1])) != nil {
+            self = .found(String(words[1]))
         } else {
             self = .text(line)
         }
@@ -73,6 +78,7 @@ struct Tool: Sendable {
 
     var script: URL
     var python = "/usr/bin/python3"
+    var sudo = "/usr/bin/sudo"
     /// Tests run the root command without root.
     var asRoot = true
 
@@ -82,21 +88,35 @@ struct Tool: Sendable {
         "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// Runs as the user and returns everything it printed.
+    /// Runs as the user, or as root if there is a password, and returns everything it printed. sudo reads the
+    /// password from a pipe: it is never an argument, in the environment or in a file.
     @discardableResult
-    func run(_ arguments: [String], output: @escaping Output = { _ in }) async throws -> String {
+    func run(_ arguments: [String], password: String? = nil, output: @escaping Output = { _ in }) async throws -> String {
         let process = Process()
-        process.executableURL = URL(filePath: python)
-        process.arguments = ["-I", "-B", "-u", script.path] + arguments
-        process.environment = ProcessInfo.processInfo.environment.merging(["PDM4_PROGRESS": "1"]) { $1 }
+        let words = [python, "-I", "-B", "-u", script.path] + arguments
+        let input = Pipe()
+        if password != nil {
+            process.executableURL = URL(filePath: sudo)
+            process.arguments = ["-S", "-k", "-p", "", "--", "/usr/bin/env", "PDM4_PROGRESS=1"] + words
+            process.standardInput = input
+        } else {
+            process.executableURL = URL(filePath: python)
+            process.arguments = Array(words.dropFirst())
+            process.environment = ProcessInfo.processInfo.environment.merging(["PDM4_PROGRESS": "1"]) { $1 }
+            process.standardInput = FileHandle.nullDevice
+        }
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
-        process.standardInput = FileHandle.nullDevice
         // not waitUntilExit: away from the main thread it can miss the end and wait forever
         let (ended, end) = AsyncStream.makeStream(of: Int32.self)
         process.terminationHandler = { end.yield($0.terminationStatus); end.finish() }
         try process.run()
+        if let password {
+            _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            try? input.fileHandleForWriting.write(contentsOf: Data((password + "\n").utf8))
+            try? input.fileHandleForWriting.close()
+        }
         var lines: [String] = []
         for try await line in pipe.fileHandleForReading.bytes.lines {
             let parsed = ToolLine(line)
@@ -104,7 +124,10 @@ struct Tool: Sendable {
             await output(parsed)
         }
         let code = await ended.first { _ in true }
-        guard code == 0 else { throw Self.failure(lines) }
+        guard code == 0 else {
+            if password != nil, lines.contains(where: { $0.hasPrefix("Sorry, try again") }) { throw Self.wrongPassword }
+            throw Self.failure(lines)
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -163,6 +186,8 @@ struct Tool: Sendable {
         }
         throw Self.failure(lines)
     }
+
+    static let wrongPassword = ToolError(message: "That is not your Mac's password. Nothing was changed by this step.")
 
     func rootCommand(_ arguments: [String], log: URL) -> String {
         let user = ["PDM4_PROGRESS=1", "SUDO_USER=\(NSUserName())", "SUDO_UID=\(getuid())", "SUDO_GID=\(getgid())"]

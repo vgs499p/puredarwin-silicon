@@ -18,6 +18,7 @@ A release folder holds one checked set of all those files; the Mac app (tools/j7
     sudo pdm4.py finish --release DIR [--replace]       (root partition, then the boot files for it)
     sudo pdm4.py update --release DIR
     sudo pdm4.py restore --release DIR
+    sudo pdm4.py remove       (erase the root partition; the Mac app, or Gravity Installer's Uninstall, does the rest)
 
 The install goes through Gravity Installer in its UEFI mode, like a 6 GB Gravity Linux
 install: a 2.5 GB startup stub, one 1 GiB EFI System Partition holding m1n1's second stage,
@@ -25,10 +26,11 @@ xnu-loader, the kernel collection and the RAM disk, and the rest of the chosen s
 for a PureDarwin root partition once XNU has a storage driver. Gravity's Linux mode would add
 partitions, but it insists on 30 GB.
 
-Python standard library only, plus e2fsprogs for `root`. Three commands write to a disk (`finish` is
+Python standard library only, plus e2fsprogs for `root`. Four commands write to a disk (`finish` is
 `root` and then `update`): `update` only replaces files on the one EFI partition that carries the
 PureDarwin marker, `restore` puts all of them back on that partition if they were lost, and `root`
-only adds a partition in the free space right after it and fills that one.
+only adds a partition in the free space right after it and fills that one. `remove` takes away only what
+`root` added.
 """
 import argparse
 import contextlib
@@ -97,6 +99,12 @@ def progress(fraction, what):
     """A line for the Mac app, which sets PDM4_PROGRESS; nothing in a terminal."""
     if os.environ.get("PDM4_PROGRESS"):
         print(f"@progress {fraction:.3f} {what}", flush=True)
+
+
+def found(group):
+    """The installation the Mac app may now uninstall."""
+    if group and os.environ.get("PDM4_PROGRESS"):
+        print(f"@found {group}", flush=True)
 
 
 # ---------------------------------------------------------------- release folders
@@ -265,7 +273,7 @@ def cmd_package(args):
     (out / "boot" / "m1n1.bin.sha256").write_text(sha256(stage1) + "  m1n1.bin\n")
 
     entry = {
-        "name": "PureDarwin M4 (experimental, RAM disk)",
+        "name": "PureDarwin M4",
         "default_os_name": "PureDarwin",
         "boot_object": "m1n1.bin",
         "next_object": "m1n1/boot.bin",
@@ -474,6 +482,37 @@ STAGES = [   # (text in LOADER.TXT, what it means), last match wins
 ]
 
 
+DESKTOP_LOGS = ("neuswc.log", "argon.log", "dmesg-boot.0.txt")     # in /var/log of PureDarwin's root
+DESKTOP_LOG_MAX = 32 << 20
+
+
+def desktop_logs(esp, dest):
+    """What the desktop and the kernel wrote on PureDarwin's own partition, read without mounting it. The boot
+    logs matter more, so whatever goes wrong here only leaves these out."""
+    try:
+        disk = re.fullmatch(r"(disk\d+)s\d+", esp).group(1)
+        root = plan_root(disk_parts(disk), esp, diskutil("info", disk)["Size"])[0]
+        identity = root and ext4_identity(root["dev"])
+        if not identity or identity[0] != ROOT_LABEL:
+            return []
+        return read_desktop_logs("/dev/" + root["dev"], dest)
+    except (Exception, SystemExit) as error:  # noqa: BLE001
+        print(f"the desktop's logs could not be read: {error}")
+        return []
+
+
+def read_desktop_logs(device, dest):
+    """debugfs opens the file system read-only unless it is told otherwise."""
+    debugfs = os.path.join(find_e2fsprogs(), "debugfs")
+    saved = []
+    for name in DESKTOP_LOGS:
+        done = subprocess.run([debugfs, "-R", f"cat /private/var/log/{name}", device], capture_output=True, timeout=60)
+        if done.stdout:
+            (dest / name).write_bytes(done.stdout[-DESKTOP_LOG_MAX:])
+            saved.append(name)
+    return saved
+
+
 def cmd_logs(args):
     if args.image:
         dev_path, dev = str(args.image), args.image.name
@@ -498,6 +537,8 @@ def cmd_logs(args):
         target.write_bytes(fs.read_chain(first, size))
         saved.append(path)
     raw.close()
+    if not args.image:
+        saved += desktop_logs(dev, dest)
     sudo_uid = os.environ.get("SUDO_UID")
     if sudo_uid:     # hand the copies back to the user who ran sudo
         for p in [dest, *dest.rglob("*")]:
@@ -916,6 +957,69 @@ def cmd_finish(args):
                                   label="", trackpad=True, wifi=True, repair=True, backup=None))
 
 
+# ---------------------------------------------------------------- remove
+
+BOOTER_MAX = 1 << 28
+
+
+def removed_only_root(before, after, root):
+    """True if all that went is the root and the Apple_Boot that diskutil had put behind it."""
+    key = lambda p: (p["start"], p["size"], p["uuid"], p["type"])  # noqa: E731
+    index = [p["dev"] for p in before].index(root)
+    behind = before[index + 1:index + 2]
+    booter = behind and behind[0]["type"] == "Apple_Boot" and behind[0]["size"] <= BOOTER_MAX
+    kept = [key(p) for p in before[:index] + before[index + (2 if booter else 1):]]
+    return [key(p) for p in after] == kept
+
+
+def startup_group(parts, esp):
+    """The volume group of the startup volume right before the ESP: what the installer calls this installation."""
+    index = [p["dev"] for p in parts].index(esp)
+    if index == 0 or parts[index - 1]["type"] != "Apple_APFS":
+        return None
+    out = subprocess.check_output(["/usr/sbin/diskutil", "apfs", "list", "-plist"])
+    for container in plistlib.loads(out).get("Containers", []):
+        if any(store["DeviceIdentifier"] == parts[index - 1]["dev"] for store in container.get("PhysicalStores", [])):
+            volumes = [diskutil("info", volume["DeviceIdentifier"]) for volume in container.get("Volumes", [])]
+            groups = {volume.get("APFSVolumeGroupID") for volume in volumes} - {None, ""}
+            return groups.pop() if len(groups) == 1 else None
+    return None
+
+
+def cmd_remove(args):
+    """Undo `root`. The startup entry and boot partition are the installer's, and so is removing them: this tells
+    the Mac app which installation is PureDarwin's, since only root can read the marker that shows it."""
+    if os.geteuid() != 0:
+        die("remove needs root: run with sudo")
+    esp = find_esp()
+    if not esp:
+        ours = [dev for dev, behind in esp_candidates() if is_our_esp(dev, behind)]     # its files may be lost
+        if len(ours) != 1:
+            die("no PureDarwin found; nothing changed")
+        esp = ours[0]
+    disk = re.fullmatch(r"(disk\d+)s\d+", esp).group(1)
+    before = disk_parts(disk)
+    root = plan_root(before, esp, diskutil("info", disk)["Size"])[0]
+    group = startup_group(before, esp)
+    if not root:
+        print("PureDarwin's root is already gone.")
+        found(group)
+        return
+    identity = ext4_identity(root["dev"])
+    if identity is None or identity[0] != ROOT_LABEL:
+        die(f"{root['dev']} after the ESP is not certainly PureDarwin's; nothing changed")
+    if root["mounted"]:
+        die(f"{root['dev']} is mounted; unmount it first")
+    print(f"Will ERASE PureDarwin's root {root['dev']} ({root['size'] / 1e9:.1f} GB) with every file in it.")
+    if not args.yes and input("Type yes to go on: ").strip() != "yes":
+        die("nothing changed")
+    subprocess.run(["/usr/sbin/diskutil", "eraseVolume", "free", "none", root["dev"]], check=True)
+    if not removed_only_root(before, disk_parts(disk), root["dev"]):
+        die("the partition table did not change as expected; look at it in Disk Utility before doing anything else")
+    print("PureDarwin's root is gone. Its startup entry and boot partition are still there.")
+    found(group)
+
+
 # ---------------------------------------------------------------- status
 
 def cmd_status(args):
@@ -923,13 +1027,14 @@ def cmd_status(args):
     def output(*cmd):
         return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
 
-    esp = root = None
+    esp = root = group = None
     for disk in diskutil("list", "internal").get("AllDisksAndPartitions", []):
         parts = disk_parts(disk["DeviceIdentifier"])
         for part, after in zip(parts, parts[1:] + [None]):
             if part["type"] == "EFI" and not root:
                 esp, room = part, (after["start"] if after else disk["Size"]) - part["start"] - part["size"]
                 root = after if after and is_linux(after) else None
+                group = startup_group(parts, part["dev"])
     battery = output("/usr/bin/pmset", "-g", "batt")
     percent = re.search(r"(\d+)%", battery)
     try:
@@ -940,10 +1045,10 @@ def cmd_status(args):
     model = output("/usr/sbin/sysctl", "-n", "hw.model")
     state = {
         "model": model, "supported": model == MODEL, "macos": output("/usr/bin/sw_vers", "-productVersion"),
-        "gravity": GRAVITY.is_file(), "e2fsprogs": tools,
+        "e2fsprogs": tools,
         "power": "AC Power" in battery, "battery": int(percent.group(1)) if percent else 100,
         "state": "installed" if root else "startup" if esp else "none",
-        "esp": esp["dev"] if esp else "", "root": root["dev"] if root else "",
+        "esp": esp["dev"] if esp else "", "root": root["dev"] if root else "", "group": group or "",
         "root_bytes": root["size"] if root else 0, "room_bytes": room if esp and not root else 0,
         "mac_free_bytes": shutil.disk_usage(os.path.expanduser("~")).free,
     }
@@ -1015,6 +1120,9 @@ def main():
     p.add_argument("--replace", action="store_true", help="erase PureDarwin's root partition and install it again")
     p.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_finish)
+    p = sub.add_parser("remove", help="erase PureDarwin's root partition (sudo)")
+    p.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_remove)
     p = sub.add_parser("status", help="what is installed, as far as it shows without root")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_status)

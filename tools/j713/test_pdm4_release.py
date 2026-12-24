@@ -180,7 +180,20 @@ try:
     quiet(pdm4.cmd_restore, ns(release=two))
     back = esp_files(esp)
     assert {p for p in now if p not in back} == set() and back["EFI/BOOT/BOOT-ARGS.TXT"] == now["EFI/BOOT/BOOT-ARGS.TXT"]
-    print("pdm4 release, finish, update and restore from a release: ok")
+
+    # remove: only what finish added, and only if it is certainly ours
+    real_identity = pdm4.ext4_identity
+    pdm4.ext4_identity = lambda dev: (b"debian", "x")
+    refuses(pdm4.cmd_remove, ns(), "not certainly")
+    pdm4.ext4_identity = real_identity
+    assert pdm4.disk_parts(disk) == parts
+    quiet(pdm4.cmd_remove, ns())
+    assert pdm4.disk_parts(disk) == before and esp_files(esp) == back
+    quiet(pdm4.cmd_remove, ns())                            # again: nothing left to do, and nothing done
+    assert pdm4.disk_parts(disk) == before
+    quiet(pdm4.cmd_finish, ns(release=two))                 # and it can be installed again
+    assert pdm4.added_only_root(before, pdm4.disk_parts(disk), esp)
+    print("pdm4 release, finish, update, restore and remove: ok")
 finally:
     if disk:
         subprocess.run(["hdiutil", "detach", "-force", disk], capture_output=True)

@@ -2,7 +2,9 @@
 """pdm4 root's planning and its check of what diskutil did: python3 tools/j713/test_pdm4_root.py"""
 import copy
 import pathlib
+import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pdm4  # noqa: E402
@@ -44,4 +46,27 @@ assert not ok(after(ROOT, change=lambda p: p[1].update(size=200 * GB)))         
 assert not ok(after(ROOT, change=lambda p: p.pop(4)))                           # Recovery gone
 assert not ok(after(ROOT, change=lambda p: p[2].update(uuid="other")))
 assert not ok(after(dict(ROOT, start=240 * GB + GB // 2, size=GB // 4)))        # not after the ESP
+gone = lambda parts, was=None: pdm4.removed_only_root(was or after(ROOT, BOOT), parts, "disk0s6")  # noqa: E731
+assert gone(after()) and gone(after(), after(ROOT))
+assert not gone(after(ROOT)) and not gone(after(BOOT)) and not gone(after(ROOT, BOOT))
+assert not gone(after(change=lambda p: p.pop(4)))                               # Recovery gone
+assert not gone(after(change=lambda p: p[1].update(size=200 * GB)))             # macOS resized
+BIG = dict(BOOT, size=GB)                                                       # too large to be diskutil's
+assert gone(after(BIG), after(ROOT, BIG)) and not gone(after(), after(ROOT, BIG))
+
+# the desktop's logs, read out of a small file system that is not mounted
+with tempfile.TemporaryDirectory() as folder:
+    folder = pathlib.Path(folder)
+    logs, image, dest = folder / "tree/private/var/log", folder / "root.img", folder / "out"
+    logs.mkdir(parents=True)
+    dest.mkdir()
+    (logs / "neuswc.log").write_text("ARGON-FB: test\n")
+    (logs / "other.log").write_text("not asked for\n")
+    mke2fs = pathlib.Path(pdm4.find_e2fsprogs()) / "mke2fs"
+    subprocess.run([mke2fs, "-q", "-t", "ext4", "-d", folder / "tree", image, "8M"], check=True, capture_output=True)
+    was = pdm4.file_sha256(image)
+    assert pdm4.read_desktop_logs(str(image), dest) == ["neuswc.log"]
+    assert [p.name for p in dest.iterdir()] == ["neuswc.log"]
+    assert (dest / "neuswc.log").read_text() == "ARGON-FB: test\n"
+    assert pdm4.file_sha256(image) == was                                       # nothing written
 print("pdm4 root planning: ok")

@@ -7,11 +7,11 @@ struct InstallerView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Header(status: installer.status)
+                Header(installer: installer)
                 Banner(installer: installer)
                 ReleaseRow(installer: installer)
                 Needs(needs: installer.needs.filter { !$0.met })
-                if installer.status?.state == .installed {
+                if installer.status?.state == .installed && !installer.needsRecovery && !installer.canShutDown {
                     Manage(installer: installer)
                 } else if let status = installer.status {
                     Steps(installer: installer, status: status)
@@ -23,9 +23,12 @@ struct InstallerView: View {
         }
         .frame(minWidth: 560, idealWidth: 620, minHeight: 520, idealHeight: 620)
         .background(.background)
-        .confirmationDialog(question.title, isPresented: Binding(get: { installer.asking != nil }, set: { if !$0 { installer.asking = nil } }),
+        .sheet(item: Binding(get: { installer.asking.flatMap { $0.asksForPassword ? $0 : nil } }, set: { installer.asking = $0 })) { action in
+            PasswordSheet(installer: installer, action: action)
+        }
+        .confirmationDialog(question.title, isPresented: Binding(get: { installer.asking?.asksForPassword == false }, set: { if !$0 { installer.asking = nil } }),
                             presenting: installer.asking) { action in
-            Button(question.button, role: action == .reinstall ? .destructive : nil) {
+            Button(question.button, role: action == .reinstall || action == .remove ? .destructive : nil) {
                 Task { await installer.perform(action) }
             }
             Button("Cancel", role: .cancel) {}
@@ -38,8 +41,8 @@ struct InstallerView: View {
 
     static func question(_ action: Installer.Action?) -> (title: String, button: String, message: String) {
         switch action {
-        case .prepare: ("Open Gravity Installer?", "Open Gravity Installer",
-                        "Choose about 6 GB, then PureDarwin M4. Gravity Installer shrinks macOS and adds a startup entry. macOS and your files stay.")
+        case .install: ("Install PureDarwin?", "Install",
+                        "This shrinks macOS and adds three partitions for PureDarwin. macOS and your files stay, but have a backup: this is an experiment.")
         case .finish: ("Install PureDarwin?", "Install",
                        "This adds one partition in the free space after PureDarwin's startup partition, and fills it. No existing partition is changed.")
         case .update: ("Update PureDarwin?", "Update",
@@ -48,13 +51,66 @@ struct InstallerView: View {
                           "Everything saved inside PureDarwin is erased. This cannot be undone. macOS is not touched.")
         case .restore: ("Repair PureDarwin's boot files?", "Repair",
                         "Use this if PureDarwin no longer starts because its startup partition was emptied. Your files in PureDarwin stay.")
+        case .remove: ("Remove PureDarwin?", "Erase and Remove",
+                       "Everything saved inside PureDarwin is erased, its startup entry goes away, and macOS gets the space back. This cannot be undone.")
         case nil: ("", "", "")
         }
     }
 }
 
+/// What is being typed. (SwiftUI's @State needs Xcode; this builds with the command line tools alone.)
+@MainActor
+final class Typed: ObservableObject { @Published var password = "" }
+
+/// For the two actions where Apple's tools need the password themselves.
+struct PasswordSheet: View {
+    @ObservedObject var installer: Installer
+    var action: Installer.Action
+    @StateObject private var typed = Typed()
+
+    var body: some View {
+        let question = InstallerView.question(action)
+        VStack(alignment: .leading, spacing: 16) {
+            Text(question.title).font(.title2.bold())
+            Text(question.message).fixedSize(horizontal: false, vertical: true)
+            if action == .install {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Space for PureDarwin: \(Int(installer.size)) GB").font(.headline)
+                    if installer.room > Installer.smallest {
+                        Slider(value: $installer.size, in: Installer.smallest...installer.room, step: 1) { Text("Space for PureDarwin") }
+                            .labelsHidden()
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Your Mac password").font(.headline)
+                SecureField("Password for \(NSUserName())", text: $typed.password).textFieldStyle(.roundedBorder).onSubmit(go)
+                Text("Apple's startup tools ask for it. It is handed to them and not saved.").font(.callout).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { installer.asking = nil }.keyboardShortcut(.cancelAction)
+                Button(question.button, role: action == .remove ? .destructive : nil, action: go)
+                    .buttonStyle(.borderedProminent)
+                    .tint(action == .remove ? .red : nil)
+                    .disabled(typed.password.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+    }
+
+    private func go() {
+        guard !typed.password.isEmpty else { return }
+        let given = typed.password
+        typed.password = ""
+        installer.asking = nil
+        Task { await installer.perform(action, password: given) }
+    }
+}
+
 struct Header: View {
-    var status: MacStatus?
+    @ObservedObject var installer: Installer
 
     var body: some View {
         HStack(spacing: 16) {
@@ -70,7 +126,8 @@ struct Header: View {
     }
 
     private var subtitle: String {
-        switch status?.state {
+        switch installer.status?.state {
+        case .installed where installer.needsRecovery || installer.canShutDown: "One step left, in Recovery"
         case .installed: "Installed on this MacBook Air"
         case .startup: "One step left to install"
         case .some(.none): "Experimental, for the 13-inch MacBook Air with M4"
@@ -147,19 +204,35 @@ struct Steps: View {
     @ObservedObject var installer: Installer
     var status: MacStatus
 
+    private var installText: String {
+        switch status.state {
+        case .none: "Makes room next to macOS, adds a startup entry, and puts PureDarwin on the disk with this Mac's own Wi-Fi and trackpad firmware. It downloads a part of macOS from Apple, so stay online."
+        case .startup: "The startup entry is there, PureDarwin itself is not. There is \(status.roomBytes.formatted(.byteCount(style: .file))) free for it."
+        case .installed: "PureDarwin is on the disk. macOS and your files are where they were."
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Step(number: 1, title: "Make room and add the startup entry", done: status.state != .none, current: status.state == .none,
-                 text: "Gravity Installer does this part. Choose about 6 GB, then PureDarwin M4. When it finishes it tells you to shut down and hold the power button; do that, then come back to macOS.",
-                 button: "Open Gravity Installer…", enabled: installer.ready) { installer.asking = .prepare }
-            Step(number: 2, title: "Install PureDarwin", done: false, current: status.state == .startup,
-                 text: status.state == .startup
-                    ? "There is \(status.roomBytes.formatted(.byteCount(style: .file))) free for it. It needs your password."
-                    : "Fills the new space with PureDarwin and adds this Mac's own Wi-Fi and trackpad firmware.",
-                 button: "Install…", enabled: installer.ready) { installer.asking = .finish }
-            Step(number: 3, title: "Start it", done: false, current: false,
-                 text: "Shut down, hold the power button until the startup options appear, and choose PureDarwin.",
+            Step(number: 1, title: "Install", done: status.state == .installed, current: status.state != .installed,
+                 text: installText, button: status.state == .startup ? "Continue…" : "Install…", enabled: installer.ready && installer.leftover == nil) {
+                installer.asking = status.state == .startup ? .finish : .install
+            }
+            Step(number: 2, title: "Finish in Recovery", done: false, current: status.state == .installed,
+                 text: "Shut down and wait 20 seconds. Hold the power button until \u{201C}Loading startup options\u{201D} appears, and choose PureDarwin. A window opens with one last step, which asks for your password again.",
+                 button: installer.canShutDown ? "Shut Down" : nil, enabled: installer.canShutDown) { Task { await installer.shutDown() } }
+            Step(number: 3, title: "Use PureDarwin", done: false, current: false,
+                 text: "The Mac now starts PureDarwin by itself. To choose macOS, hold the power button when you turn it on.",
                  button: nil, enabled: false) {}
+            if status.state != .none || installer.leftover != nil {
+                Divider()
+                HStack {
+                    Text(installer.leftover == nil ? "Not keeping PureDarwin?" : "An earlier install stopped half way. Remove it before you start again.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Remove…") { installer.asking = .remove }.disabled(installer.working)
+                }
+            }
         }
         .card()
     }
@@ -205,6 +278,9 @@ struct Manage: View {
             }
             row("Repair", "If PureDarwin no longer appears or starts.", "Repair…") { installer.asking = .restore }
             row("Reinstall", "Erases everything saved inside PureDarwin.", "Reinstall…") { installer.asking = .reinstall }
+            row("Remove", "Erases PureDarwin and gives its space back to macOS.", "Remove…", needsRelease: false) {
+                installer.asking = .remove
+            }
         }
         .card()
     }

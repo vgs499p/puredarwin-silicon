@@ -1,7 +1,7 @@
 # PureDarwin Installer for macOS
 
-A Mac app around [`pdm4.py`](../pdm4.py) for the 13-inch MacBook Air with M4. It installs, updates,
-repairs and reinstalls PureDarwin and saves its boot logs.
+A Mac app that installs, updates, repairs and removes PureDarwin on the 13-inch MacBook Air with M4, and saves its boot
+logs. It does everything that macOS can do. One last step happens in macOS Recovery.
 
     tools/j713/installer/build.sh          # out-j713/PureDarwin Installer.app
     tools/j713/installer/test.sh           # no root, no disks; a folder as argument gets pictures
@@ -11,13 +11,25 @@ it to others it needs a Developer ID signature and notarization.
 
 ## How it works
 
-1. It opens Gravity Installer with PureDarwin's package. That shrinks macOS and adds the startup entry
-   and the boot partition.
-2. `pdm4.py finish` adds the root partition, fills it, adds this Mac's own Wi-Fi and trackpad firmware
-   and points the boot files at the new root.
+| Step | Where | Done by |
+|---|---|---|
+| Shrink macOS, add the startup volume and the boot partition | macOS | [PureDarwin Recovery](../../../addons-gpl/PureDarwinRecovery/README.md), a separate program inside the app, made from Gravity Installer |
+| Add and fill PureDarwin's partition, add this Mac's Wi-Fi and trackpad firmware | macOS | [`pdm4.py finish`](../pdm4.py) |
+| Allow PureDarwin to start | Recovery | PureDarwin Recovery again, with its own window |
 
-The app has no disk code. It reads `pdm4.py status --json` and runs the tool's commands. The ones that
-write run as root, through macOS's own password window; the app never sees the password.
+![PureDarwin Recovery's window: one last step](../../../docs/images/recovery.png)
+
+Remove goes the other way: `pdm4.py remove` erases PureDarwin's partition and, from the marker on the disk, names the
+installation that was PureDarwin's. PureDarwin Recovery then removes that one and gives its space back to macOS.
+
+The app itself has no disk code. It shows what `pdm4.py status --json` and PureDarwin Recovery's `inspect` say, and
+starts those two programs.
+
+## The password
+
+Install and Remove ask for the Mac's password in the app, because Apple's startup tools want the password itself. It goes
+to PureDarwin Recovery and `sudo` through pipes. It is never an argument, in the environment, in a file or in the log.
+Update, Repair and Reinstall use macOS's own password window, and there the app never sees it.
 
 ## Release folders
 
@@ -27,8 +39,10 @@ folder is not signed yet, so the checksums catch damage, not somebody who change
 
 ## Limits
 
-* It needs `/usr/bin/python3` (Apple's command line tools) and e2fsprogs (`brew install e2fsprogs`).
+* Installing needs about 14 GB free in macOS, an internet connection (a part of macOS comes from Apple),
+  `/usr/bin/python3` (Apple's command line tools) and e2fsprogs (`brew install e2fsprogs`).
 * It does not download releases: there are none to publish until the licensing of a build is settled.
-* It does not remove PureDarwin yet.
-* The steps as root run the copy of `pdm4.py` inside the app, which the user's own programs can change,
+* A new desktop needs Reinstall, which erases PureDarwin's partition. Update keeps it, but only changes the kernel and
+  the other boot files.
+* The steps as root run the copies inside the app, which the user's own programs can change,
   as with any script started with `sudo` from a home folder. A public version needs a signed helper.
