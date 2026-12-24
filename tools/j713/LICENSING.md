@@ -66,6 +66,8 @@ out:
   own macOS.
 - Apple's and Broadcom's Wi-Fi firmware (`wififw.bin`). `wififw.py` packs the copy in each Mac's
   own macOS; the file also holds that Mac's Wi-Fi address.
+- Gravity Linux's logo, which the m1n1 in gentoo-m4's boot stages shows at startup. `pdm4.py release` replaces it with
+  PureDarwin's (`bootlogo.py`) and checks that every other byte is the known good one.
 - m1n1, U-Boot and the device tree (`m1n1.bin`, `boot.bin`, `*.dtb`): GPL-2.0-or-later, MIT and
   BSD. Get them, with their source, from their own projects.
 - Built kernels, RAM disks and loaders. A build combines code under several licences, so

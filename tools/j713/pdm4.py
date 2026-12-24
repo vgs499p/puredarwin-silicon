@@ -52,6 +52,7 @@ import uuid
 import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import bootlogo  # noqa: E402
 import tpfw  # noqa: E402
 import wififw  # noqa: E402
 
@@ -81,6 +82,11 @@ GRAVITY = pathlib.Path("/Applications/Gravity Installer.app/Contents/Resources/l
 GOOD_STAGES = {
     "47c2964f6e099bb5a2b2b7453f4de2757e71a94e265a47b274125fecdb7b0cef": "gentoo-m4 v20261211.1 stage 1",
     "c30c6f557d31c98f381458db6195c2c066f25f4a39cb8e364de5ce32ce7a3ab4": "gentoo-m4 v20261211.1 stage 2",
+}
+# The same two with any logo: the hash of everything else, see bootlogo.py
+GOOD_CODE = {
+    "8a5f89bd1b9fc535cf6052a26035b501c2010995786f946bdc6c215524a9462c": "gentoo-m4 v20261211.1 stage 1",
+    "ec456cd903d532437b14d14ec6c8bc0af6f3274d472d8aad0d7f4dcafd91f930": "gentoo-m4 v20261211.1 stage 2",
 }
 BAD_STAGES = {   # hangs at the white Arch logo on J713
     "03117dab8b739cd26f1e3efabd6fe62df856824f1055d1a6698a2eb7a5a46b4d": "gravity-arch stage 1",
@@ -128,11 +134,16 @@ def check_release_args(line):
         die(f"a release's boot-args name the root device with one {ROOT_TOKEN}, not with rd= or boot-uuid=")
 
 
+def stage_name(data):
+    """Which known-good boot stage this is, whatever its logo."""
+    return GOOD_STAGES.get(sha256(data)) or GOOD_CODE.get(bootlogo.code_sha256(data), "")
+
+
 def cmd_release(args):
     """Gather one set of files. No Apple firmware: that always comes from the Mac being installed."""
     check_release_args(args.boot_args)
     for path, stage in ((args.stage1, "stage 1"), (args.stage2, "stage 2")):
-        if not GOOD_STAGES.get(file_sha256(path), "").endswith(stage):
+        if not stage_name(path.read_bytes()).endswith(stage):
             die(f"{path} is not the known-good {stage}")
     if args.out.exists():
         die(f"{args.out} exists; use a new directory")
@@ -141,6 +152,10 @@ def cmd_release(args):
     for name, source in sources.items():
         subprocess.run(["/bin/cp", "-c", str(source.resolve()), str(args.out / name)], check=True)    # a clone if it can be
         os.chmod(args.out / name, 0o644)
+    for name in ("boot.bin", "m1n1.bin"):      # the logo in them is Gravity Linux's
+        data = (args.out / name).read_bytes()
+        if bootlogo.spots(data):
+            (args.out / name).write_bytes(bootlogo.rebrand(data))
     (args.out / "boot-args.txt").write_text(args.boot_args.strip() + "\n")
     addon = GPL_ADDON in args.kernel.read_bytes()
     (args.out / RELEASE).write_text(json.dumps({
@@ -168,7 +183,7 @@ def load_release(folder):
         if path.is_symlink() or not path.is_file() or path.stat().st_size != size or file_sha256(path) != digest:
             die(f"{name} in {folder} is damaged or missing; get the release again")
     for name, stage in (("m1n1.bin", "stage 1"), ("boot.bin", "stage 2")):
-        if not GOOD_STAGES.get(files[name][0], "").endswith(stage):
+        if not stage_name((folder / name).read_bytes()).endswith(stage):
             die(f"{name} in the release is not the known-good {stage}")
     check_release_args((folder / "boot-args.txt").read_text())
     return info
@@ -245,7 +260,7 @@ def cmd_package(args):
         digest = sha256(data)
         if digest in BAD_STAGES:
             die(f"{what} is the {BAD_STAGES[digest]}, which hangs at its logo on J713; use gentoo-m4's")
-        print(f"{what}: {GOOD_STAGES.get(digest, 'unverified build ' + digest[:16])}")
+        print(f"{what}: {stage_name(data) or 'unverified build ' + digest[:16]}")
     out = args.out
     if out.exists() and any(out.iterdir()):
         die(f"{out} is not empty; use a new output directory")
@@ -660,7 +675,7 @@ def cmd_restore(args):
     if missing:
         die("restore writes every boot file; missing: " + ", ".join(missing))
     stage2 = args.stage2.read_bytes()
-    if "stage 2" not in GOOD_STAGES.get(sha256(stage2), ""):
+    if "stage 2" not in stage_name(stage2):
         die("--stage2 is not the known-good m1n1/boot.bin")
     if find_esp():
         die("PureDarwin's boot files are still there; use `update`")

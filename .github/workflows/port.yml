@@ -25,6 +25,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Disk tool, on made-up partition tables
-        run: brew install e2fsprogs && python3 tools/j713/test_pdm4_root.py
+        run: brew install e2fsprogs && python3 tools/j713/test_pdm4_root.py && python3 tools/j713/test_bootlogo.py
       - name: App, with stand-ins for everything that writes
         run: sh tools/j713/installer/test.sh

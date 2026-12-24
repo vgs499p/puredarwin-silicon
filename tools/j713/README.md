@@ -27,6 +27,8 @@ You need [Nix](https://nixos.org/download/) and a lot of time and disk space the
 The boot stages are not built here. Use the ones from [gentoo-m4](https://github.com/vgs499p/gentoo-m4) v20261211.1, the
 known good ones for this Mac: `boot/m1n1.bin` (`47c2964f...`) from the release and `esp/m1n1/boot.bin` (`c30c6f55...`)
 from its zip. The first stage of Gravity Arch (`03117dab...`) hangs at its logo, and `pdm4.py` refuses it.
+`pdm4.py release` puts PureDarwin's logo where theirs is and changes nothing else in them. The logo of an installed
+PureDarwin only changes with a new install.
 
 The root image comes from PureDarwin's released arm64 X13s image, which saves building LLVM and Mesa here:
 
