@@ -1,45 +1,126 @@
-# PureDarwin   [![PureDarwin Discord](https://dcbadge.limes.pink/api/server/https://discord.gg/9kz8XXRRcT?style=flat)](https://discord.gg/9kz8XXRRcT)
+# PureDarwin on Apple Silicon Macs
 
-![logo-sm](https://github.com/user-attachments/assets/ea4bd560-3738-4486-80ab-2f313e4a33a1)
+[PureDarwin](https://github.com/PureDarwin/PureDarwin) is an open source system built from Darwin, the core of
+macOS. This unofficial fork makes it start on Apple silicon Macs, next to macOS, from about 6 GB of the internal
+SSD. It begins with one Mac: the 13-inch MacBook Air with M4.
 
-Darwin is the Open Source operating system from Apple that forms the basis for Mac OS X and PureDarwin. PureDarwin is a community project that aims to make Darwin more usable (some people think of it as the informal successor to OpenDarwin).
+![The PureDarwin desktop with a Terminal window](docs/images/desktop.png)
 
-PureDarwin builds Darwin from Apple's open source releases and fills the gaps with its own code: drivers, frameworks, a desktop and a Nix build that produces bootable images.
+*The desktop at the MacBook Air's resolution, here in an emulator.*
 
-## This fork: MacBook Air M4 (J713)
+**This is an experiment, not a system for daily use.** It shares the disk with macOS, so have a backup.
 
-This is an unofficial fork of [PureDarwin](https://github.com/PureDarwin/PureDarwin), based on its commit `cc8e0b46`. Everything described below this section is PureDarwin's work. New here is experimental support for the 13-inch M4 MacBook Air: boot support, drivers, and an installer app for macOS. On the Mac itself it starts from the SSD to the desktop on all 10 cores, with the keyboard, trackpad and USB 2 working. Wi-Fi is in progress, the GPU drivers have only been tested against models, and shutting down does not switch the Mac off yet. To help, read [the port's rules](tools/j713/CONTRIBUTING.md) first. See [tools/j713/README.md](tools/j713/README.md), and [tools/j713/LICENSING.md](tools/j713/LICENSING.md) for where the new code came from.
+[What works](docs/STATUS.md) | [Add your Mac](docs/ADD-A-MAC.md) | [Install](#install) | [Report a problem](https://github.com/vgs499p/puredarwin-m4/issues/new?template=j713.yml)
 
-## What PureDarwin does today
+## What works
 
-- **Targets.** x86_64 PCs and laptops, and arm64 under QEMU. On arm64 hardware: the NVIDIA Jetson TX1, the Lenovo ThinkPad X13s, the Orange Pi Zero 3 (no Wi-Fi or GPU, its Mali driver is GPL) and the Orange Pi Zero 4 (no Wi-Fi). Apple A-series devices: the iPhone 6s (A9) under the Inferno emulator, with iPad 6 (A10) support being brought over. Apple M1 (t8103) bring-up is in progress.
-- **Desktop.** A Wayland desktop (Argon, on our neuswc and neuwld compositor work) with its own applications, and X11.
-- **Cocoa frameworks.** PureDarwin's own AppKit, Foundation, CoreFoundation, CoreGraphics, CoreText, QuartzCore and OpenGL, enough to run unmodified macOS applications. The stock macOS build of Firefox has run unmodified since October 2026.
-- **Graphics.** AMD, Intel and nouveau GPUs through our in-kernel FreeBSD/Linux compatibility layer (fbsdkpi), Vulkan through Mesa, and NVIDIA Maxwell, Pascal and Volta cards on NVIDIA's own 580 driver through PDNVLoader.
-- **Linux binaries.** elftrans runs unmodified Linux programs on XNU, including NVIDIA's userland (nvidia-smi, Vulkan).
-- **Drivers and filesystems.** xHCI USB 3 and AHCI storage, HD Audio, Wi-Fi, and a read/write ext4 driver alongside HFS+ and APFS.
+<!-- status: written by macs/status.py -->
+| Mac | Chip | Works | Last tried |
+|---|---|---|---|
+| [MacBook Air, 13-inch, M4 (2025)](docs/STATUS.md#j713) | M4 (T8132) | 14 of 26 | v36, 2026-12-24 |
 
-## Credit and forks
+On the MacBook Air, 13-inch, M4 (2025):
 
-PureDarwin's own work, the projects it builds on, and how forks should credit it are listed in [NOTICE](NOTICE). Forks are welcome. If you publish one, please say plainly what comes from PureDarwin and what is new in yours, in the places people actually read: READMEs, release notes and announcements.
+**:white_check_mark: Works**
 
-See the [Website](https://www.puredarwin.org) for more information, and the [Handbook](https://www.puredarwin.org/handbook/_Handbook.html) for developer documentation.
+- Starting from the SSD to the desktop
+- All CPU cores
+- Restart
+- Shut Down
+- Clock
+- Keyboard
+- Trackpad or mouse
+- SSD
+- Battery level
+- Caps Lock light and keyboard backlight
+- Built-in screen at full resolution
+- Wi-Fi
+- USB 2 devices and charging a phone
+- Firefox
 
-## Building PureDarwin
+**:warning: Partly**
 
-Nix is the build system. On a Linux host with flakes enabled:
+- GPU
+- Desktop speed
+- Updates that keep your files
 
-```
-nix build .#image-minimal
-nix run .#vm
-```
+**:x: Not yet**
 
-The build uses PureDarwin's own open source SDK, so no Apple SDK is needed. Built images and release files are also on the binary cache at https://hydra.lab004.dev.
+- Sleep
+- Touch ID
+- Camera
+- Speakers, microphone, headphones
+- Screen brightness
+- External screens
+- Bluetooth
+- USB 3 and Thunderbolt speeds
 
-macOS hosts build components, including the kernel and libSystem, but not images, kernel collections or the QEMU runners. Finishing that path is on the roadmap. Building the tree by invoking `cmake` directly is not supported.
+**:grey_question: Nobody has tried**
 
-See [Getting Started](https://www.puredarwin.org/handbook/getting-started.html) for the full version.
+- Installer app for macOS
+<!-- end of status -->
+
+The [status page](docs/STATUS.md) has the notes and the day each thing was first seen working.
+
+## Your Mac is not in the list?
+
+It does not start there yet, and nobody has said how far away it is. You can help in two ways:
+
+1. **Without writing code.** Run one script in macOS and open a pull request, or an issue, with the file it writes.
+   It changes nothing and leaves out serial numbers:
+
+       python3 macs/report.py --save
+
+2. **With code.** [Add your Mac](docs/ADD-A-MAC.md) goes through it step by step: what to change, in which order to
+   switch the drivers on, and what the pull request needs. The other M4 Macs are the closest.
+
+## Install
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/installer-dark.png">
+  <img alt="The installer app: install, finish in Recovery, use PureDarwin" src="docs/images/installer.png" width="420">
+</picture>
+
+**There is nothing to download yet.** Whether a finished build may be given to others is not settled, because it
+combines code under several licences. Until then you build it yourself, which takes a while:
+
+1. Install [Nix](https://nixos.org/download/) and e2fsprogs (`brew install e2fsprogs`), and have about 14 GB free after
+   building.
+2. Build the parts and put them in a release folder, as [tools/j713](tools/j713/README.md#build-a-release) describes.
+3. Build the installer app with `tools/j713/installer/build.sh`, open it and press **Install**. It makes room next to
+   macOS, adds PureDarwin and says what to do next.
+4. Shut down, hold the power button and choose PureDarwin. A window in Recovery does the last step.
+
+From then on the Mac starts PureDarwin. Hold the power button when you turn it on to choose macOS. The app also updates,
+repairs and removes PureDarwin and saves its logs. Removing it gives the space back to macOS.
+
+## Where things are
+
+| Folder | What is in it |
+|---|---|
+| [macs](macs) | One file for each Mac: what works, and what is inside it |
+| [docs](docs) | The status page, the guide for new Macs, and [PureDarwin's own front page](docs/PUREDARWIN.md) |
+| [tools/j713](tools/j713/README.md) | The installer and tests for the MacBook Air M4 |
+| [src/Kernel/Extensions](src/Kernel/Extensions) | The drivers; the ones for Macs start with `PDApple` |
+| [nix](nix) | How everything is built, and the changes to the boot loader (`j713-loader*.patch`) |
+| [addons-gpl](addons-gpl) | GPU code and the part of the installer that runs in Recovery, both from Gravity Linux, kept apart because of their licence |
 
 ## Contributing
 
-Development happens on `main`. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and `CODING_STYLE.md` for how code should look.
+Start with [the port's rules](tools/j713/CONTRIBUTING.md). They are short: where code may come from, what must never
+be uploaded, and how to be careful with other people's disks. Anything that is not about Macs belongs in
+[PureDarwin](https://github.com/PureDarwin/PureDarwin) itself.
+
+## Credit and licences
+
+Almost everything here is [PureDarwin](https://github.com/PureDarwin/PureDarwin)'s work, at its commit `cc8e0b46`: the
+kernel port, the frameworks, the desktop and the build. New in this fork are the Mac drivers, the boot loader changes,
+the installer app and these pages. They were written with AI assistance.
+
+Hardware facts come from [Asahi Linux](https://asahilinux.org) and [Gravity Linux](https://gravitylinux.org), and m1n1
+starts it all. The part of the installer that changes partitions and finishes in Recovery is a changed
+[Gravity Installer](https://github.com/GravityLinux/installer); Gravity Linux does not make or support this version. The installer app and the status page take their idea, not their code, from
+[Aurora Silicon](https://github.com/aurora-silicon).
+
+Each file states its own licence. [LICENSING.md](tools/j713/LICENSING.md) says where the new files came from, and
+[NOTICE](NOTICE) lists the projects PureDarwin builds on. This project is not connected to Apple.

@@ -1,0 +1,52 @@
+name: Add a Mac
+description: Tell us what is inside a Mac that is not in the list yet
+title: "New Mac: <model>"
+labels: ["new-mac"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        In macOS, run `python3 macs/report.py --save`. It changes nothing and leaves out serial numbers.
+        A pull request with the file is even better: see docs/ADD-A-MAC.md.
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS version
+      placeholder: "MacBook Air (15-inch, M4, 2025), macOS 27.2.1"
+    validations:
+      required: true
+  - type: textarea
+    id: comparison
+    attributes:
+      label: What the script printed
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The file it wrote, macs/reports/BOARD.json
+      description: Look through it before you post it.
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: linux
+    attributes:
+      label: Does Linux start on this Mac (Asahi, Gravity or another)?
+      options:
+        - "Yes, I have started it"
+        - "No, I tried and it failed"
+        - "I have not tried"
+    validations:
+      required: true
+  - type: dropdown
+    id: help
+    attributes:
+      label: Could you test on this Mac?
+      options:
+        - "Yes, and I can write code"
+        - "Yes, if somebody tells me what to do"
+        - "No"
+    validations:
+      required: true

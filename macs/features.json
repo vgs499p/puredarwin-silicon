@@ -1,0 +1,34 @@
+[
+ ["Starting", [
+  ["boot", "Starting from the SSD to the desktop"],
+  ["cores", "All CPU cores"],
+  ["restart", "Restart"],
+  ["shutdown", "Shut Down"],
+  ["sleep", "Sleep"],
+  ["clock", "Clock"]]],
+ ["Built in", [
+  ["keyboard", "Keyboard"],
+  ["trackpad", "Trackpad or mouse"],
+  ["ssd", "SSD"],
+  ["battery", "Battery level"],
+  ["keylights", "Caps Lock light and keyboard backlight"],
+  ["touchid", "Touch ID"],
+  ["camera", "Camera"],
+  ["sound", "Speakers, microphone, headphones"]]],
+ ["Screen and graphics", [
+  ["screen", "Built-in screen at full resolution"],
+  ["brightness", "Screen brightness"],
+  ["external", "External screens"],
+  ["gpu", "GPU"],
+  ["desktop", "Desktop speed"]]],
+ ["Connections", [
+  ["wifi", "Wi-Fi"],
+  ["bluetooth", "Bluetooth"],
+  ["usb2", "USB 2 devices and charging a phone"],
+  ["usb3", "USB 3 and Thunderbolt speeds"],
+  ["ethernet", "Ethernet"]]],
+ ["Software", [
+  ["firefox", "Firefox"],
+  ["installer", "Installer app for macOS"],
+  ["updates", "Updates that keep your files"]]]
+]

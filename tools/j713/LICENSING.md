@@ -21,11 +21,25 @@ The port was written with AI assistance.
 | `PDAppleUSB/*` | PD | Linux `dwc3-apple.c` (GPL-2.0), `apple-dart.c` (GPL-2.0-only); m1n1 `spmi.c`, `tps6598x.c`; for `PDTypeC.*` also `spmi-apple-controller.c`, `tipd/core.c`, `tipd/spmi.c` (GPL-2.0) |
 | `PDAppleAGX/*` | PD | Gravity Linux `drivers/gpu/drm/gravity` (GPL-2.0-only) for the hardware and firmware facts, m1n1's GPU handoff |
 | `PDApplePCIe/*` | PD | Linux `pcie-apple.c` (GPL-2.0), `io-pgtable-dart.c` (GPL-2.0-only), `pinctrl-apple-gpio.c`, `brcmfmac` (ISC); m1n1 `pcie.c`, `dart.c` (GPL-2.0-or-later) |
+| `PDAppleSMCBattery/*` | PD | Linux `macsmc-power.c`, `macsmc-reboot.c` (GPL-2.0-only OR MIT) |
+| `PDAppleMTP/PDApplePMU*` | PD | Linux `spmi-apple-controller.c` (GPL-2.0); the clock and the power flag from this Mac's own device tree |
+| `PDAppleMTP/PDKeyboardLight.h` | PD | Linux `pwm-apple.c` (GPL-2.0 OR MIT) |
+| `PDDRMasahi/*` | PD; MIT for the headers in `include/uapi/drm` | Mesa's and Gravity Linux's `asahi_drm.h` (MIT) |
+| `PDArmPlatformExpert/PDAppleCPUSpeed.*` | PD | m1n1 `cpufreq.c` (GPL-2.0-or-later), Gravity Linux's `t8132.dtsi` (GPL-2.0+ OR MIT) |
+| `IOGOPFramebuffer` (changes) | PD | |
 | `PDArmPlatformExpert/PDAppleWatchdog.*` | PD | Linux `apple_wdt.c` (GPL-2.0-only OR MIT) |
 | `PDArmPlatformExpert/PDAppleAIC.cpp`, `PDArmCPU.cpp` (changes) | PD | Linux `irq-apple-aic.c` (GPL-2.0-or-later), AsahiLinux/docs `hw/cpu/smp.md` (CC-BY-3.0), m1n1 `smp.c` |
 | `src/Kernel/xnu` (changes) | APSL-2.0, as the files changed | |
 | `nix/j713-loader*.patch` | BSD-3-Clause, as xnu-loader | |
+| `macs/*`, `docs/STATUS.md`, `docs/ADD-A-MAC.md` | PD | |
 | `tools/j713/*` | PD | asahi-installer `multitouch.py` (MIT; the output format of `tpfw.py`) |
+
+Everything in `addons-gpl/` is GPL-2.0-only:
+
+| Folder | From |
+|---|---|
+| `PDAppleAGXStart` | Gravity Linux's GPU driver |
+| `PureDarwinRecovery` | Instructions to build a changed Gravity Installer 0.1.8, commit `df38c454`. The installer app starts it as a separate program and talks to it over a pipe. The built app has its licence and complete changed source inside. Gravity's name and logo are not used as PureDarwin's; the original is credited in its window |
 
 ## What has and has not been established
 

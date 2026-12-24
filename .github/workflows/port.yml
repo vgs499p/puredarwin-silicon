@@ -1,0 +1,30 @@
+# Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
+# Quick checks for the Mac port. They build no kernel; say in the pull request what was tried on a Mac.
+name: Mac port
+
+on:
+  pull_request:
+    paths: ['macs/**', 'tools/j713/**', 'addons-gpl/PureDarwinRecovery/**', 'docs/**', 'README.md', '.github/workflows/port.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The status page matches macs/, and holds no private details
+        run: python3 macs/status.py --check
+      - name: No firmware, boot stages or images
+        run: |
+          ! git ls-files | grep -E '(^|/)(tpmtfw|wififw|m1n1|boot)\.bin$|\.(im4p|dtb|ipsw|img)$'
+
+  installer:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Disk tool, on made-up partition tables
+        run: brew install e2fsprogs && python3 tools/j713/test_pdm4_root.py
+      - name: App, with stand-ins for everything that writes
+        run: sh tools/j713/installer/test.sh

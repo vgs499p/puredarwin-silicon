@@ -19,7 +19,7 @@ your own Mac. For a kernel driver, the loader or anything that writes to a disk,
 ## Sources and licences
 
 * New files are `MPL-2.0 OR BSD-2-Clause`, with the copyright and SPDX lines at the top.
-* Code from Gravity Linux's kernel, or any other GPL-only code, goes only in `addons-gpl/`. The rest
+* Code from Gravity Linux's kernel or installer, or any other GPL-only code, goes only in `addons-gpl/`. The rest
   of the tree has to build and start without it. Nothing outside `addons-gpl/` may copy from it.
 * Hardware facts may come from Linux, m1n1 or Gravity Linux: register addresses, bit meanings, message
   layouts, the order of operations. Write the code yourself, and add what you read to the table in
@@ -41,11 +41,12 @@ your own Mac. For a kernel driver, the loader or anything that writes to a disk,
 
 A mistake here costs somebody their Mac's contents, so these are not negotiable:
 
-* All disk writing on the macOS side is in `pdm4.py`. The app only runs it.
+* All disk writing on the macOS side is in `pdm4.py` and in `addons-gpl/PureDarwinRecovery`. The app only runs them.
 * Find a partition by what is on it (the marker, volume ID, label and neighbours), never by a number
   such as `disk0s5`. If it is not certain, change nothing.
 * Check everything that can fail before the first write: files, sizes, free space, firmware.
-* Never change a partition PureDarwin did not make. Shrinking macOS is Gravity Installer's job.
+* Never change a partition PureDarwin did not make. Only PureDarwin Recovery shrinks macOS, with Gravity Installer's code
+  and checks. Do not change how it treats the disk.
 * Never clean up a folder that is or was a mount point with a recursive delete. Use `rmdir`. A cleanup
   like that once erased a whole boot partition.
 * Read back what was written, from the disk itself.
@@ -61,6 +62,7 @@ Run the ones for the part you changed. None of them needs root, and none touches
 |---|---|
 | Installing, updating | `python3 tools/j713/test_pdm4_root.py`, `python3 tools/j713/test_pdm4_release.py`, `python3 tools/j713/test_pdm4_update.py BOOT_BIN` |
 | The installer app | `tools/j713/installer/test.sh` |
+| The status page | `python3 macs/status.py --check` |
 | GPU add-on | `sh addons-gpl/PDAppleAGXStart/test.sh` |
 | A driver | its `tools/j713/test_*.cpp`; the command is at the top of the file |
 | Shared kernel code | also build and start x86_64, as PureDarwin asks |
@@ -75,6 +77,12 @@ Use these words, in pull requests, commits and documentation:
 * **written**: compiles, and nothing more.
 
 Do not round up. "Should work" is "written".
+
+## Keep the status page true
+
+When something starts or stops working on a Mac, change `macs/BOARD.json` in the same pull request, with the version and
+the day, and run `python3 macs/status.py`. A Mac that is not in the list starts with
+[Add your Mac](../../docs/ADD-A-MAC.md).
 
 ## Reporting a problem
 
