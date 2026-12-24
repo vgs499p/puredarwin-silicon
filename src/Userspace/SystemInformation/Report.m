@@ -297,53 +297,7 @@ static NSArray *overview(void)
     return @[ group(nil, rows) ];
 }
 
-// the GPU of an Apple chip is no PCI device
-static BOOL hasChild(io_registry_entry_t entry, NSString *name)
-{
-    io_iterator_t iter = IO_OBJECT_NULL;
-    io_registry_entry_t child;
-    BOOL found = NO;
-
-    if (IORegistryEntryGetChildIterator(entry, kIOServicePlane, &iter) != KERN_SUCCESS)
-        return NO;
-    while ((child = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
-        found = found || [entryClass(child) isEqualToString:name];
-        IOObjectRelease(child);
-    }
-    IOObjectRelease(iter);
-    return found;
-}
-
-static NSArray *builtInGraphics(void)
-{
-    return eachService("PDAppleAGX", ^NSDictionary *(io_service_t d) {
-        NSString *model = stringProperty(d, "model");
-        CFTypeRef cores = IORegistryEntryCreateCFProperty(d, CFSTR("gpu-core-count"), kCFAllocatorDefault, 0);
-        int count = 0;
-
-        if (cores != NULL) {
-            if (CFGetTypeID(cores) == CFNumberGetTypeID())
-                CFNumberGetValue(cores, kCFNumberIntType, &count);
-            CFRelease(cores);
-        }
-        if ([model length] == 0)
-            return nil;
-        NSMutableArray *rows = [NSMutableArray arrayWithArray:@[
-            @[ NSLocalizedString(@"Chipset Model", @""), model ],
-            @[ NSLocalizedString(@"Type", @""), @"GPU" ],
-            @[ NSLocalizedString(@"Bus", @""), NSLocalizedString(@"Built-In", @"") ],
-            @[ NSLocalizedString(@"Total Number of Cores", @""), [NSString stringWithFormat:@"%d", count] ],
-            @[ NSLocalizedString(@"Driver", @""), entryClass(d) ],
-        ]];
-
-        // the add-on that starts the GPU and writes its commands is Gravity Linux's code
-        if (hasChild(d, @"PDAppleAGXStart"))
-            [rows addObject:@[ NSLocalizedString(@"Based On", @""), @"Gravity Linux" ]];
-        return group(model, rows);
-    });
-}
-
-static NSArray *pciGraphics(void)
+static NSArray *graphics(void)
 {
     return eachService("IOPCIDevice", ^NSDictionary *(io_service_t d) {
         uint32_t cls = wordProperty(d, "class-code");
@@ -361,11 +315,6 @@ static NSArray *pciGraphics(void)
             @[ NSLocalizedString(@"Driver", @""), driverFor(d) ],
         ]);
     });
-}
-
-static NSArray *graphics(void)
-{
-    return [builtInGraphics() arrayByAddingObjectsFromArray:pciGraphics()];
 }
 
 static NSArray *memoryInfo(void)

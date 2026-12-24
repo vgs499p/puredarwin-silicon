@@ -24,8 +24,6 @@ uint64_t fake_syncobj_value(void *file, uint32_t handle);
 extern long fake_live;
 /* > 0: the allocation this many from now fails */
 extern long fake_fail;
-/* what the display's driver says of its memory: an errno, or 0 and the rest */
-extern struct fake_screen { int error; uint64_t phys; uint32_t width, height, pitch, deep; } fake_screen;
 /* the test's: memory the GPU can reach */
 void *pdos_malloc_contig(size_t size, size_t align, uint64_t max, uint64_t *phys);
 void pdos_free_contig(void *va, size_t size);

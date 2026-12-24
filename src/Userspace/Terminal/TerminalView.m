@@ -232,8 +232,6 @@ static VTermModifier modifiersForEvent(NSEvent *event)
     _scroller = [[TerminalScroller alloc] initWithFrame:NSMakeRect(NSMaxX(bounds) - scrollerWidth, 0,
                                                             scrollerWidth, NSHeight(bounds))];
     [_scroller setScrollerStyle:NSScrollerStyleLegacy];
-    // the terminal is dark whatever the rest of the system looks like, a light bar beside it reads as a glitch
-    [_scroller setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
     [_scroller setAutoresizingMask:NSViewMinXMargin | NSViewHeightSizable];
     [_scroller setTarget:self];
     [_scroller setAction:@selector(scrollerMoved:)];

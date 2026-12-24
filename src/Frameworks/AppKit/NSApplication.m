@@ -1487,12 +1487,10 @@ static void pdRunOnMain(void (^work)(void))
 {
     NSWindow *front = [self mainWindow];
 
-    // the Finder's desktop is a window too, but it stays below everything
-    if (front == nil || ![front isVisible] || [front level] < NSNormalWindowLevel) {
+    if (front == nil || ![front isVisible]) {
         front = nil;
-        for (NSWindow *window in [[self orderedWindows] arrayByAddingObjectsFromArray:_windows]) {
+        for (NSWindow *window in _windows) {
             if (![window isKindOfClass:[NSPanel class]] && [window windowNumber] != 0 &&
-                [window level] >= NSNormalWindowLevel &&
                 ([window isVisible] || [window isMiniaturized])) {
                 front = window;
                 break;
@@ -3111,30 +3109,23 @@ standardAboutPanel] retain];
 -(void)_reopen {
     BOOL doReopen=YES;
     BOOL visible=NO;
-    BOOL miniaturized=NO;
 
     if(!_isHidden) {
         for(NSWindow *window in _windows) {
-            if([window isKindOfClass:[NSPanel class]] || [window windowNumber]==0)
-                continue;
-            if([window isMiniaturized])
-                miniaturized=YES;
-            else if([window isVisible])
+            if([window isVisible] && ![window isMiniaturized] && ![window isKindOfClass:[NSPanel class]]) {
                 visible=YES;
+                break;
+            }
         }
     }
-    // the app may think it is active already while another app's window covers its own, so ask for the front window
-    if(visible || miniaturized)
-        [self _activateApplicationFromDock];
-    else
-        [self activateIgnoringOtherApps:YES];
+    [self activateIgnoringOtherApps:YES];
     if ([_delegate respondsToSelector:@selector(applicationShouldHandleReopen:hasVisibleWindows:)])
         doReopen=[_delegate applicationShouldHandleReopen:self hasVisibleWindows:visible];
     if(!doReopen)
         return;
     if(_isHidden)
         [self unhide:nil];
-    if(visible || miniaturized)
+    if(visible)
         return;
 
     // no window on screen, so the app gets the untitled window it opens at launch

@@ -70,15 +70,6 @@ void _windowServerSetCursorHidden(int hidden) {
         wsWayland_windowServerSetCursorHidden(hidden);
 }
 
-void wsWayland_windowServerSetCursorHiddenUntilMoved(int hidden);
-void wsX11_windowServerSetCursorHiddenUntilMoved(int hidden);
-void _windowServerSetCursorHiddenUntilMoved(int hidden) {
-    if (useX11())
-        wsX11_windowServerSetCursorHiddenUntilMoved(hidden);
-    else
-        wsWayland_windowServerSetCursorHiddenUntilMoved(hidden);
-}
-
 int wsWayland_windowServerConnect(void);
 int wsX11_windowServerConnect(void);
 int _windowServerConnect(void) {

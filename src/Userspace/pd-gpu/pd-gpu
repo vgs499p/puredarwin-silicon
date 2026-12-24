@@ -45,17 +45,12 @@ test)
 status)
 	[ "$(id -u)" = 0 ] || { echo "pd-gpu: this needs sudo"; exit 1; }
 	# the last desktop to start is the one running
-	awk '/compositing with/ { how = $0; frames = gpu = threads = screen = "" } /presents/ { frames = $0 }
-		/ARGON-FB gpu/ { gpu = $0 } /ARGON-FB threads/ { threads = $0 }
-		/straight to the|reach the screen|to the screen itself|cannot draw into|compositing failed/ { screen = $0 }
+	awk '/compositing with/ { how = $0; frames = "" } /presents/ { frames = $0 }
 		END {
 			if (how ~ /GL/) print "the GPU stacks the windows; programs still draw what is in them on the CPU"
 			else print "the CPU draws the desktop"
 			if (how != "") print "  " how
-			if (screen != "") print "  " screen
 			if (frames != "") print "  " frames
-			if (gpu != "") print "  " gpu
-			if (threads != "") print "  " threads
 		}' /var/log/neuswc.log ;;
 run)
 	shift

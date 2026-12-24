@@ -48,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)unhide;
 
 + (void)setHiddenUntilMouseMoves:(BOOL)flag;
+// the pointer moved: a cursor hidden until it does comes back
++ (void)_pdPointerMoved;
 
 - (instancetype)initWithImage:(NSImage *)image foregroundColorHint:(NSColor *)foregroundHint backgroundColorHint:(NSColor *)backgroundHint hotSpot:(NSPoint)hotSpot;
 - (instancetype)initWithImage:(NSImage *)image hotSpot:(NSPoint)hotSpot;

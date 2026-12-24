@@ -1,4 +1,3 @@
-// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MIT
 // the display's scale: how many pixels a point of the desktop is wide. Positions, sizes and damage are
 // points everywhere in the compositor; only what is drawn goes through here and becomes pixels
 #ifndef SWC_SCALE_H

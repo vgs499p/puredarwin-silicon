@@ -4,8 +4,6 @@
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
-#include <IOKit/IOUserClient.h>
-#include <sys/errno.h>
 #include <IOKit/IODeviceTreeSupport.h>
 
 #include "pd_fbsd_os.h"
@@ -13,7 +11,6 @@
 #include "pd_fbsd_driver.h"
 #include "pd_fbsd_xnu.h"
 #include "../PDAppleAGX/PDAGXGPU.h"
-#include "../IOGOPFramebuffer/PDGOPScreen.h"
 
 extern "C" const struct PDAGXGPU *pd_asahi_gpu;
 
@@ -48,32 +45,6 @@ gpu_node(void)
 	}
 	OSSafeReleaseNULL(soc);
 	return node;
-}
-
-// for pd_asahi_drv.c. Whoever may draw here draws over everything on screen
-extern "C" int
-pd_asahi_screen(uint64_t *phys, uint32_t *width, uint32_t *height, uint32_t *pitch, uint32_t *deep)
-{
-	PDGOPScreen screen = {};
-	IOReturn result = kIOReturnNotFound;
-
-	if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess)
-		return -EPERM;
-	OSDictionary *match = IOService::serviceMatching("IOGOPFramebuffer");
-	IOService *framebuffer = match != NULL ? IOService::copyMatchingService(match) : NULL;
-
-	OSSafeReleaseNULL(match);
-	if (framebuffer != NULL)
-		result = framebuffer->callPlatformFunction(kPDGOPScreenFunction, false, &screen, NULL, NULL, NULL);
-	OSSafeReleaseNULL(framebuffer);
-	if (result != kIOReturnSuccess)
-		return -ENODEV;
-	*phys = screen.physical;
-	*width = screen.width;
-	*height = screen.height;
-	*pitch = screen.pitch;
-	*deep = screen.deep;
-	return 0;
 }
 
 bool

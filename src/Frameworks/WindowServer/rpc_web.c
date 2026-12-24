@@ -684,11 +684,6 @@ void _windowServerSetCursorHidden(int hidden)
     wsWebSetCursor(hidden ? "none" : "default");
 }
 
-void _windowServerSetCursorHiddenUntilMoved(int hidden)
-{
-    (void)hidden;
-}
-
 // the clipboard inside the page: what this app offers, read back through its own send handler
 int _windowServerSetSelection(const char *const *mimeTypes, int count, WSSelectionSendHandler handler)
 {

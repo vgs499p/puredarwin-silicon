@@ -168,8 +168,6 @@ id __NSDictionary0__ = nil;
 
 __attribute__((constructor))
 static void __NSDictionary0Init(void) {
-    // before the first dictionary, as in NSArray.m
-    _CFRuntimeBridgeClasses(CFDictionaryGetTypeID(), "__NSCFDictionary");
     __NSDictionary0__ = (id)CFDictionaryCreate(kCFAllocatorDefault, NULL, NULL, 0,
                                                &ns_dictionary_key_callbacks,
                                                &ns_dictionary_value_callbacks);

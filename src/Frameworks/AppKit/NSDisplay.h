@@ -57,7 +57,6 @@ SOFTWARE. */
 
 - (void)hideCursor;
 - (void)unhideCursor;
-- (void)setCursorHiddenUntilMouseMoves:(BOOL)flag;
 
 - (id)cursorWithName:(NSString *)name;
 - (void)setCursor:(id)cursor;

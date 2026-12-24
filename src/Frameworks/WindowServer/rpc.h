@@ -93,8 +93,6 @@ void _windowServerSetPresenterScale(void *presenter, int scale);
 void _windowServerSetCursorNamed(const char *name);
 void _windowServerSetCursorImage(const void *argb, int width, int height, int hotX, int hotY);
 void _windowServerSetCursorHidden(int hidden);
-// hidden while the user types: the next pointer motion shows it again, whatever the app is doing then
-void _windowServerSetCursorHiddenUntilMoved(int hidden);
 
 // the clipboard through wl_data_device: the handler writes the bytes of one MIME type to fd and closes it,
 // it runs on the event thread. The generation changes whenever the selection does.

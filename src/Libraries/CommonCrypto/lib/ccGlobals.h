@@ -20,7 +20,6 @@
  * 
  * @APPLE_LICENSE_HEADER_END@
  */
-/* Changed for newer Apple silicon Macs by the puredarwin-silicon fork, 2026-12-24 (see its git history). */
 
 /*
  *  ccGlobals.h - CommonCrypto global DATA
@@ -71,10 +70,7 @@ struct cc_globals_s {
 typedef struct cc_globals_s *cc_globals_t;
 void init_globals(void *g);
 
-#if _LIBCOMMONCRYPTO_HAS_ALLOC_ONCE
 __attribute__((__pure__))
-#endif
-// not pure without alloc_once: the optimiser would see the storage's address, drop the call and with it the set-up
 static inline cc_globals_t
 _cc_globals(void) {
 #if _LIBCOMMONCRYPTO_HAS_ALLOC_ONCE

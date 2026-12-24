@@ -20,7 +20,6 @@
  *
  * @APPLE_LICENSE_HEADER_END@
  */
-/* Changed for newer Apple silicon Macs by the puredarwin-silicon fork, 2026-12-24 (see its git history). */
 
 /*
  * [SPN] Support for _POSIX_SPAWN
@@ -75,8 +74,7 @@ posix_spawnattr_init(posix_spawnattr_t *attr)
 	_posix_spawnattr_t *psattrp = (_posix_spawnattr_t *)attr;
 	int     err = 0;
 
-	// cleared, as the kernel's structure has more fields than are set below (4K pages, port and file limits)
-	if ((*psattrp = (_posix_spawnattr_t)calloc(1, sizeof(struct _posix_spawnattr))) == NULL) {
+	if ((*psattrp = (_posix_spawnattr_t)malloc(sizeof(struct _posix_spawnattr))) == NULL) {
 		err = ENOMEM;
 	} else {
 		/*

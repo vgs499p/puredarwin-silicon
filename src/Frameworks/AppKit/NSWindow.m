@@ -3081,6 +3081,7 @@ void PDViewControllersAppear(NSView *view, BOOL appear, BOOL recurse);
      break;
 
     case NSMouseMoved:{
+      [NSCursor _pdPointerMoved];
       int edges=[self _resizeEdgesAtPoint:[event locationInWindow]];
 
       // over the resize band the edge shape shows, leaving it, cursor rects decide again
@@ -3106,6 +3107,7 @@ void PDViewControllersAppear(NSView *view, BOOL appear, BOOL recurse);
      break;
 
     case NSLeftMouseDragged:
+     [NSCursor _pdPointerMoved];
      [[_backgroundView hitTest:_mouseDownLocationInWindow] mouseDragged:event];
      break;
 

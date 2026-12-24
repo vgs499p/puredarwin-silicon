@@ -245,10 +245,6 @@ static NSRect frameForDisplay(CGDirectDisplayID display) {
    _windowServerSetCursorHidden(0);
 }
 
--(void)setCursorHiddenUntilMouseMoves:(BOOL)flag {
-   _windowServerSetCursorHiddenUntilMoved(flag);
-}
-
 // Arrow, IBeam, HorizontalResize, VerticalResize
 -(id)cursorWithName:(NSString *)name {
    /* Cursor shapes come from the Wayland compositor; the name is enough of a

@@ -324,25 +324,6 @@ bool wld_gl_set_scanout_dmabufs(struct wld_renderer *renderer, const int *fds, i
 enum wld_gl_present_result wld_gl_present_scanout(struct wld_renderer *renderer, struct wld_buffer *buffer,
                                                   struct wld_buffer *cursor, int32_t cursor_x, int32_t cursor_y,
                                                   const pixman_region32_t *damage, int index);
-// the one buffer the display always shows, for a display that cannot flip: fd -1 lets it go. Frames are finished
-// elsewhere and copied in, and are on screen when the present returns
-bool wld_gl_set_screen_dmabuf(struct wld_renderer *renderer, int fd, uint32_t width, uint32_t height, uint32_t pitch,
-                              uint32_t fourcc);
-enum wld_gl_present_result wld_gl_present_screen(struct wld_renderer *renderer, struct wld_buffer *buffer,
-                                                 struct wld_buffer *cursor, int32_t cursor_x, int32_t cursor_y,
-                                                 const pixman_region32_t *damage);
-// While a source is set, what is copied and blended is a window's content, which the GPU keeps: only what
-// wld_gl_source_changed() named (in buffer pixels, NULL for all) is sent again, whichever buffer it comes from. The key
-// is any address of the caller's, which it gives back with wld_gl_source_gone()
-void wld_gl_set_source(struct wld_renderer *renderer, const void *key);
-void wld_gl_source_changed(struct wld_renderer *renderer, const void *key, const pixman_region32_t *pixels);
-void wld_gl_source_gone(struct wld_renderer *renderer, const void *key);
-// what the renderer did since this was last asked
-struct wld_gl_work {
-	uint64_t uploaded, upload_nanos;	// pixels sent to the GPU
-	uint64_t finish_nanos;	// waiting for frames to be on screen
-};
-struct wld_gl_work wld_gl_take_work(struct wld_renderer *renderer);
 const char *wld_gl_renderer_name(struct wld_renderer *renderer);
 // the render node the GL renderer draws on, NULL when it has none or it is not known
 const char *wld_gl_renderer_render_node(struct wld_renderer *renderer);

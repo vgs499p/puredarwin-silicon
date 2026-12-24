@@ -22,14 +22,12 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_device.h>
 #include <drm/drm_file.h>
-#include <drm/drm_fourcc.h>
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_prime.h>
 #include <drm/drm_syncobj.h>
 #include <drm/drm_vma_manager.h>
 #include <drm/asahi_drm.h>
-#include <drm/pd_asahi_drm.h>
 
 #include "pd_fbsd_os.h"
 #include "../../fbsdkpi/pd_dri_cdev.h"
@@ -52,9 +50,6 @@
 
 void pd_drm_mmap_add(const char *name, int (*fn)(struct linux_file *filp, off_t offset, size_t size, int prot,
     uint32_t *pages, unsigned int *wimg, void (**release)(void *), void **release_arg));
-
-// PDDRMasahi.cpp: where the display's memory is, 0 or an errno. Only for root
-int pd_asahi_screen(u64 *phys, u32 *width, u32 *height, u32 *pitch, u32 *deep);
 
 // set by PDDRMasahi.cpp before it attaches this driver
 const struct PDAGXGPU *pd_asahi_gpu;
@@ -80,7 +75,6 @@ struct pd_asahi_bo {
 	u32 nruns;
 	u32 flags;
 	u64 private_to;		// the serial of the only address space it may go in, or 0
-	bool screen;		// the display's memory, which is not this driver's to clear or free
 };
 #define to_bo(o)	container_of(o, struct pd_asahi_bo, base)
 
@@ -147,7 +141,7 @@ cache_clean(void *va, size_t size)
 static void
 bo_free_runs(struct pd_asahi_bo *bo)
 {
-	for (u32 i = 0; i < bo->nruns && !bo->screen; i++)
+	for (u32 i = 0; i < bo->nruns; i++)
 		pdos_free_contig(bo->run[i].va, bo->run[i].len);
 	kvfree(bo->run);
 	kfree(bo);
@@ -199,19 +193,6 @@ bo_alloc_runs(struct pd_asahi_bo *bo, u64 size)
 	return (0);
 }
 
-// makes a buffer of what bo_alloc_runs() or the display gave it, or lets go of that
-static struct pd_asahi_bo *
-bo_finish(struct pd_asahi_dev *dev, struct pd_asahi_bo *bo, u64 size)
-{
-	bo->base.funcs = &bo_funcs;
-	drm_gem_private_object_init(&dev->drm, &bo->base, size);
-	if (drm_gem_create_mmap_offset(&bo->base) != 0) {
-		drm_gem_object_put(&bo->base);
-		return (ERR_PTR(-ENOMEM));
-	}
-	return (bo);
-}
-
 static struct pd_asahi_bo *
 bo_new(struct pd_asahi_dev *dev, u64 size, u32 flags, u64 private_to)
 {
@@ -230,7 +211,13 @@ bo_new(struct pd_asahi_dev *dev, u64 size, u32 flags, u64 private_to)
 	}
 	bo->flags = flags;
 	bo->private_to = private_to;
-	return (bo_finish(dev, bo, size));
+	bo->base.funcs = &bo_funcs;
+	drm_gem_private_object_init(&dev->drm, &bo->base, size);
+	if (drm_gem_create_mmap_offset(&bo->base) != 0) {
+		drm_gem_object_put(&bo->base);
+		return (ERR_PTR(-ENOMEM));
+	}
+	return (bo);
 }
 
 static void
@@ -699,47 +686,6 @@ gem_create(struct drm_device *drm, void *data, struct drm_file *file)
 	bo = bo_new(to_dev(drm), req->size, req->flags, private_to);
 	if (IS_ERR(bo))
 		return (PTR_ERR(bo));
-	error = drm_gem_handle_create(file, &bo->base, &req->handle);
-	drm_gem_object_put(&bo->base);
-	return (error);
-}
-
-static int
-get_screen(struct drm_device *drm, void *data, struct drm_file *file)
-{
-	struct drm_pd_asahi_screen *req = data;
-	struct pd_asahi_bo *bo;
-	u64 phys, size;
-	u32 deep;
-	int error;
-
-	error = pd_asahi_screen(&phys, &req->width, &req->height, &req->pitch, &deep);
-	if (error != 0)
-		return (error);
-	size = (u64)req->pitch * req->height;
-	// whole pages only: what else is in one is not the display's
-	if (phys == 0 || size == 0 || MISALIGNED(phys | size) || req->pitch / 4 < req->width) {
-		printk(KERN_ERR "PDDRMasahi: the screen, 0x%llx bytes at 0x%llx, is not made of whole pages\n",
-		    (unsigned long long)size, (unsigned long long)phys);
-		return (-ENODEV);
-	}
-	bo = kzalloc(sizeof(*bo), GFP_KERNEL);
-	if (bo == NULL)
-		return (-ENOMEM);
-	bo->screen = true;
-	bo->run = kvcalloc(1, sizeof(*bo->run), GFP_KERNEL);
-	if (bo->run == NULL) {
-		bo_free_runs(bo);
-		return (-ENOMEM);
-	}
-	bo->run[0].phys = phys;
-	bo->run[0].len = size;
-	bo->nruns = 1;
-	bo = bo_finish(to_dev(drm), bo, size);
-	if (IS_ERR(bo))
-		return (PTR_ERR(bo));
-	req->fourcc = deep ? DRM_FORMAT_XRGB2101010 : DRM_FORMAT_XRGB8888;
-	req->pad = 0;
 	error = drm_gem_handle_create(file, &bo->base, &req->handle);
 	drm_gem_object_put(&bo->base);
 	return (error);
@@ -1309,7 +1255,6 @@ static const struct drm_ioctl_desc ioctls[] = {
 	DRM_IOCTL_DEF_DRV(ASAHI_QUEUE_CREATE, queue_create, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(ASAHI_QUEUE_DESTROY, queue_destroy, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(ASAHI_SUBMIT, submit, DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(PD_ASAHI_SCREEN, get_screen, DRM_RENDER_ALLOW),
 };
 
 DEFINE_DRM_GEM_FOPS(fops);

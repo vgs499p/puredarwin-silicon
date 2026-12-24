@@ -174,9 +174,8 @@ handle_cursor_surface_destroy(struct wl_listener *listener, void *data)
 	struct pointer *pointer =
 	    wl_container_of(listener, pointer, cursor.destroy_listener);
 
+	view_attach(&pointer->cursor.view, NULL);
 	pointer->cursor.surface = NULL;
-	// its client quit or let go of it: the arrow until the next one sets its own, not an empty screen
-	pointer_set_cursor(pointer, cursor_left_ptr);
 }
 
 static bool

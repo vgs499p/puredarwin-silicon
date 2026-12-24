@@ -10,7 +10,6 @@
 #import <AppKit/NSFontManager.h>
 #import <AppKit/NSImage.h>
 #import <AppKit/NSColor.h>
-#import <AppKit/NSCursor.h>
 #import <AppKit/NSWindow.h>
 #import <AppKit/NSApplication.h>
 #import <AppKit/NSEvent.h>
@@ -817,8 +816,6 @@ static NSInteger pdExitIndex = -1;
     // only an activation that arrives while this menu is open cancels it
     pdCancelTracking = NO;
     _tracking = YES;
-    // whatever was under the menu, a text cursor say, the menu is pointed at with the arrow
-    [[NSCursor arrowCursor] set];
     [[NSNotificationCenter defaultCenter]
         postNotificationName:NSMenuDidBeginTrackingNotification
                       object:_menu];

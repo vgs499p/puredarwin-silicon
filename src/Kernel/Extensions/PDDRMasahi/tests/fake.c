@@ -3,7 +3,6 @@
 #include "../include/uapi/drm/asahi_drm.h"
 
 long fake_live, fake_fail;
-struct fake_screen fake_screen;
 int fake_module_init(void);
 extern const struct PDAGXGPU *pd_asahi_gpu;
 
@@ -14,12 +13,6 @@ static struct drm_vma_offset_manager offsets;
 static int (*mapper)(struct linux_file *, off_t, size_t, int, uint32_t *, unsigned *, void (**)(void *), void **);
 static struct dma_fence stub;
 
-int pd_asahi_screen(u64 *phys, u32 *width, u32 *height, u32 *pitch, u32 *deep)
-{
-    if (fake_screen.error != 0) { return fake_screen.error; }
-    *phys = fake_screen.phys; *width = fake_screen.width; *height = fake_screen.height; *pitch = fake_screen.pitch; *deep = fake_screen.deep;
-    return 0;
-}
 int platform_driver_register(struct platform_driver *d) { driver = d; return 0; }
 void pd_drm_mmap_add(const char *name, int (*fn)(struct linux_file *, off_t, size_t, int, uint32_t *, unsigned *, void (**)(void *), void **)) { CHECK(!strcmp(name, "asahi")); mapper = fn; }
 void *fake_dev_alloc(const struct drm_driver *drv, size_t size, size_t at)

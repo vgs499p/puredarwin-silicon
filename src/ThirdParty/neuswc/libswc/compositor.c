@@ -152,7 +152,6 @@ static struct {
 	bool updating;
 	// compositor_damage_all() came during an update, whose end clears the damage and the schedule
 	bool damage_all_after_update;
-	struct wl_event_source *frame_timer;
 	struct wl_global *global;
 	bool initialized;
 	// the scale the windows' copies were made for
@@ -203,28 +202,6 @@ target_get(struct screen *screen)
 	                : NULL;
 }
 
-#ifdef __PUREDARWIN__
-static int
-frame_due(void *data)
-{
-	perform_update(data);
-	return 0;
-}
-
-// true when the next update waits for the display to have shown the last one, frame_due() then runs it
-static bool
-wait_for_frame(void)
-{
-	int delay = fb_frame_delay();
-
-	if (delay <= 0)
-		return false;
-	if (!compositor.frame_timer)
-		compositor.frame_timer = wl_event_loop_add_timer(swc.event_loop, &frame_due, NULL);
-	return compositor.frame_timer && wl_event_source_timer_update(compositor.frame_timer, delay) == 0;
-}
-#endif
-
 static void
 handle_screen_frame(struct view_handler *handler, uint32_t time)
 {
@@ -251,9 +228,6 @@ handle_screen_frame(struct view_handler *handler, uint32_t time)
 	 * the frame finished immediately, and we can be sure that there are no
 	 * pending updates. */
 	if (compositor.scheduled_updates && !compositor.updating) {
-#ifdef __PUREDARWIN__
-		if (!wait_for_frame())
-#endif
 		perform_update(NULL);
 	}
 }
@@ -555,9 +529,6 @@ repaint_view(struct target *target, struct compositor_view *view,
 		pixman_region32_fini(&blur);
 	}
 
-#ifdef __PUREDARWIN__
-	fb_source_begin(view);
-#endif
 	// a rounded window's corners blend through its shape, the rest takes the usual path
 	if (view->corner_radius && pixman_region32_not_empty(&buffer_damage)) {
 		pixman_region32_t corners;
@@ -611,9 +582,6 @@ repaint_view(struct target *target, struct compositor_view *view,
 			                &buffer_damage);
 		}
 	}
-#ifdef __PUREDARWIN__
-	fb_source_end();
-#endif
 
 	pixman_region32_fini(&view_damage);
 	pixman_region32_fini(&buffer_damage);
@@ -810,13 +778,6 @@ renderer_attach(struct compositor_view *view, struct wld_buffer *client_buffer)
 		buffer = NULL;
 	}
 
-#ifdef __PUREDARWIN__
-	// another format or size of the window is another picture, whatever the client says of its damage
-	if (!view->buffer || !buffer || view->buffer->width != buffer->width || view->buffer->height != buffer->height ||
-	    view->buffer->format != buffer->format)
-		fb_source_changed(view, NULL);
-#endif
-
 	/* If we no longer need a proxy buffer, or the original buffer is of a
 	 * different size, destroy the old proxy image. */
 	if (view->buffer &&
@@ -980,9 +941,6 @@ static void
 schedule_updates(uint32_t screens)
 {
 	if (compositor.scheduled_updates == 0) {
-#ifdef __PUREDARWIN__
-		if (!wait_for_frame())
-#endif
 		wl_event_loop_add_idle(swc.event_loop, &perform_update, NULL);
 	}
 
@@ -1902,9 +1860,6 @@ compositor_view_destroy(struct compositor_view *view)
 	if (view->buffer && view->buffer != view->base.buffer)
 		wld_buffer_unreference(view->buffer);
 	view->buffer = NULL;
-#ifdef __PUREDARWIN__
-	fb_source_gone(view);
-#endif
 	view_finalize(&view->base);
 	decor_view_finalize(view);
 	pixman_region32_fini(&view->clip);
@@ -2142,14 +2097,6 @@ calculate_damage(void)
 		if (pixman_region32_not_empty(surface_damage)) {
 			view->buffer_opaque_valid = false;
 			renderer_flush_view(view);
-#ifdef __PUREDARWIN__
-			pixman_region32_t pixels;
-
-			pixman_region32_init(&pixels);
-			region_scale(&pixels, surface_damage, swc.scale, 1);
-			fb_source_changed(view, &pixels);
-			pixman_region32_fini(&pixels);
-#endif
 
 			/* Translate surface damage to global coordinates. */
 			pixman_region32_translate(surface_damage,
@@ -2577,10 +2524,6 @@ compositor_finalize(void)
 {
 	compositor.initialized = false;
 
-	if (compositor.frame_timer) {
-		wl_event_source_remove(compositor.frame_timer);
-		compositor.frame_timer = NULL;
-	}
 	if (compositor.zoom_buffer) {
 		wld_buffer_unreference(compositor.zoom_buffer);
 		compositor.zoom_buffer = NULL;

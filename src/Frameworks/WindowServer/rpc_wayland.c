@@ -1772,8 +1772,6 @@ static struct {
     // pixels per point of the buffer, and what the surface was last told
     int scale, surfaceScale;
     int hidden;
-    // hidden by typing, until the pointer moves
-    int hiddenUntilMoved;
     uint32_t enterSerial;
     int inside;
     // the theme's size in points
@@ -1822,7 +1820,7 @@ static const char *const cursorNames[][5] = {
 static void cursorApplyLocked(void) {
     if (ws.pointer == NULL || !cursor.inside)
         return;
-    if (cursor.hidden || cursor.hiddenUntilMoved || cursor.buffer == NULL) {
+    if (cursor.hidden || cursor.buffer == NULL) {
         wl_pointer_set_cursor(ws.pointer, cursor.enterSerial, NULL, 0, 0);
         return;
     }
@@ -2026,19 +2024,6 @@ void _windowServerSetCursorHidden(int hidden) {
     cursorAdjustHidden(hidden ? 1 : -1);
 }
 
-void _windowServerSetCursorHiddenUntilMoved(int hidden) {
-    if (!ensureConnected())
-        return;
-    pthread_mutex_lock(&cursor.lock);
-    // a typing app asks on every key
-    if (cursor.hiddenUntilMoved != (hidden != 0)) {
-        cursor.hiddenUntilMoved = hidden != 0;
-        cursorApplyLocked();
-        wl_display_flush(ws.display);
-    }
-    pthread_mutex_unlock(&cursor.lock);
-}
-
 static void pointerProviderHide(bool hide) {
     cursorAdjustHidden(hide ? 1 : -1);
 }
@@ -2207,7 +2192,6 @@ static void pointerEnter(void *data, struct wl_pointer *pointer, uint32_t serial
     pthread_mutex_lock(&cursor.lock);
     cursor.enterSerial = serial;
     cursor.inside = 1;
-    cursor.hiddenUntilMoved = 0;
     if (cursor.buffer == NULL && !cursorUseShapeLocked("arrowCursor"))
         cursorUseLocked(cursorLookup("arrowCursor"));
     cursorApplyLocked();
@@ -2277,13 +2261,6 @@ static void pointerMotion(void *data, struct wl_pointer *pointer, uint32_t time,
     // where kCGGetMouseLocation finds the pointer, in the same screen space as the events
     ws.lastMouseX = (int)(newX + (window != NULL ? window->x : 0));
     ws.lastMouseY = (int)(window != NULL ? window->y + window->h - newY : newY);
-    pthread_mutex_lock(&cursor.lock);
-    if (cursor.hiddenUntilMoved) {
-        cursor.hiddenUntilMoved = 0;
-        cursorApplyLocked();
-        wl_display_flush(ws.display);
-    }
-    pthread_mutex_unlock(&cursor.lock);
     queuePush(&event);
 }
 
