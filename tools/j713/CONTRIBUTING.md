@@ -34,7 +34,9 @@ your own Mac. For a kernel driver, the loader or anything that writes to a disk,
 
 * Apple's or Broadcom's firmware (`tpmtfw.bin`, `wififw.bin`, `*.im4p`), not even in part. The tools
   take it from each Mac's own macOS.
-* m1n1, U-Boot, device trees, kernels, RAM disks and disk images. Link to where they come from.
+* m1n1, U-Boot, device trees, kernels, RAM disks and disk images. Link to where they come from. The one
+  exception is a release made with the [release checklist](README.md#publish-a-release): its kernel has nothing from
+  `addons-gpl/`, and its licences and the source of everything in it are published or linked with it.
 * A kernel that includes `addons-gpl/`. It is for your own Mac until its licensing is settled.
 * Wi-Fi addresses, serial numbers, network names, passwords, and logs or photos that show them.
 
