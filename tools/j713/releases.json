@@ -1,1 +1,11 @@
-{"j713": []}
+{
+ "j713": [
+  {
+   "version": "v35.1",
+   "url": "https://github.com/vgs499p/puredarwin-silicon/releases/download/v35.1/PureDarwin-j713-v35.1.tar.xz",
+   "size": 348667052,
+   "unpacked": 2219936268,
+   "sha256": "41b5ddc456f0bbdf524d9d198ee3d77542af4cb7d8d715afdf1231f9e260f5ae"
+  }
+ ]
+}
