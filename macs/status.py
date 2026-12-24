@@ -78,11 +78,11 @@ def front(groups, macs):
         have = total - sum(f["state"] == "none" for f in mac["features"].values())
         works = sum(f["state"] == "works" for f in mac["features"].values())
         lines.append(f"| [{mac['name']}](docs/STATUS.md#{mac['board']}) | {mac['chip']} | {works} of {have} | {mac.get('tested') or 'never'} |")
-    lines += ["", f"On the {best['name']}:", ""]
+    lines += ["", f"On the {best['name']}:", "", "| | |", "|---|---|"]
     for name in ("works", "partly", "no", "untested"):
         titles = [title for _, features in groups for key, title in features if state(best, key)["state"] == name]
         if titles:
-            lines += [f"**{STATES[name][0]} {STATES[name][1]}**", "", *(f"- {t}" for t in titles), ""]
+            lines.append(f"| {STATES[name][0]}&nbsp;**{STATES[name][1].replace(' ', '&nbsp;')}** | {' / '.join(titles)} |")
     return "\n".join(lines).rstrip()
 
 

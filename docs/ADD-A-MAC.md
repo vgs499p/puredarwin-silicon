@@ -33,7 +33,7 @@ Everything in `macs/BOARD.json` starts as `untested`. Set what your Mac does not
 of a Mac mini, add your GitHub name to `testers`, and run `status.py` again.
 
 **That is a complete pull request.** Send it before you write code, so that others know somebody is on it.
-If you do not use git, paste the file into [an issue](https://github.com/vgs499p/puredarwin-m4/issues/new?template=new-mac.yml).
+If you do not use git, paste the file into [an issue](https://github.com/vgs499p/puredarwin-silicon/issues/new?template=new-mac.yml).
 
 ## Step 2: get the boot stages working
 

@@ -1,4 +1,4 @@
-# Licensing of the J713 port
+# Licensing of the Mac port
 
 This branch is PureDarwin (https://github.com/PureDarwin/PureDarwin) at commit
 `cc8e0b46619f260f768e9b7858fa0c55c2e9ab67` plus support for the 13-inch MacBook Air M4
@@ -29,7 +29,7 @@ The port was written with AI assistance.
 | `IOGOPFramebuffer` (changes) | PD | |
 | `PDArmPlatformExpert/PDAppleWatchdog.*` | PD | Linux `apple_wdt.c` (GPL-2.0-only OR MIT) |
 | `PDArmPlatformExpert/PDAppleAIC.cpp`, `PDArmCPU.cpp` (changes) | PD | Linux `irq-apple-aic.c` (GPL-2.0-or-later), AsahiLinux/docs `hw/cpu/smp.md` (CC-BY-3.0), m1n1 `smp.c` |
-| `src/Kernel/xnu` (changes) | APSL-2.0, as the files changed | |
+| `src/Kernel/xnu`, `CommonCrypto`, `libSystem` (changes) | APSL-2.0, as the files changed; each says so below its licence, with the dates, as the APSL asks | |
 | `nix/j713-loader*.patch` | BSD-3-Clause, as xnu-loader | |
 | `macs/*`, `docs/STATUS.md`, `docs/ADD-A-MAC.md` | PD | |
 | `tools/j713/*` | PD | asahi-installer `multitouch.py` (MIT; the output format of `tpfw.py`) |

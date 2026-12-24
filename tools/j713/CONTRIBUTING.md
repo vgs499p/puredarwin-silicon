@@ -1,14 +1,15 @@
-# Contributing to the MacBook Air M4 port
+# Contributing to the Mac port
 
 PureDarwin's [CONTRIBUTING.md](../../CONTRIBUTING.md) applies here in full. This page adds what is
-different about a port that runs on one Mac and shares its disk with macOS.
+different about a port that runs on newer Apple silicon Macs and shares the disk with macOS. So far that is one
+Mac, the 13-inch MacBook Air with M4, whose board is called J713.
 
 ## Where to send a change
 
 | Change | Send it to |
 |---|---|
-| Anything not about this Mac | [PureDarwin](https://github.com/PureDarwin/PureDarwin), not this fork |
-| M4 drivers, loader patches, `tools/j713`, `addons-gpl` | this fork, against its default branch |
+| Anything not about Macs | [PureDarwin](https://github.com/PureDarwin/PureDarwin), not this fork |
+| Mac drivers, loader patches, `macs`, `tools/j713`, `addons-gpl` | this fork, against its default branch |
 
 The port's drivers were written after reading GPL sources (see [LICENSING.md](LICENSING.md)). Do not
 offer them to PureDarwin as clean-room work. Raise them there first and say how they were written.
