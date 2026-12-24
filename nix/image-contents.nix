@@ -771,6 +771,10 @@ let
         # the MacBook Air's Wi-Fi, on the 802.11 family
         extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ];
       };
+      # the one releases have: nothing from addons-gpl/ in it
+      kcArm64T8132ReleaseBuild = boardKc "t8132" kernelArm64T8132Build {
+        extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ];
+      };
       # with the GPU's settings from Gravity Linux: GPL-2.0-only beside XNU's APSL, for your own Mac, not to be given out
       kcArm64T8132AgxBuild = boardKc "t8132" kernelArm64T8132DebugBuild {
         extraKexts = map (k: "${kextsArm64Build}/System/Library/Extensions/${k}.kext") [ "IO80211Family" "PDApplePCIe" "PDAppleSMCBattery" ]
@@ -2797,6 +2801,7 @@ EOF
         ramdiskMB = 1536;
       });
       kc-arm64-t8132-debug = kcArm64T8132DebugBuild;
+      kc-arm64-t8132-release = kcArm64T8132ReleaseBuild;
       kc-arm64-t8132-agx = kcArm64T8132AgxBuild;
       kc-arm64-t8132-mesa = kcArm64T8132MesaBuild;
       kc-arm64-virt-agx-fake = kcArm64VirtAgxFakeBuild;
