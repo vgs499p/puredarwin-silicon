@@ -25,6 +25,7 @@
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
+/* Changed for newer Apple silicon Macs by the puredarwin-silicon fork, 2026-12-22 (see its git history). */
 
 #include <machine/asm.h>
 #include <arm64/machine_machdep.h>

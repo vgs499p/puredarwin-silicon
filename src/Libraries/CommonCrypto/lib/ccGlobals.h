@@ -20,6 +20,7 @@
  * 
  * @APPLE_LICENSE_HEADER_END@
  */
+/* Changed for newer Apple silicon Macs by the puredarwin-silicon fork, 2026-12-24 (see its git history). */
 
 /*
  *  ccGlobals.h - CommonCrypto global DATA

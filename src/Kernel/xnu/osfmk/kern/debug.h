@@ -25,6 +25,7 @@
  *
  * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
  */
+/* Changed for newer Apple silicon Macs by the puredarwin-silicon fork, 2026-12-22 to 2026-12-24 (see its git history). */
 
 #ifndef _KERN_DEBUG_H_
 #define _KERN_DEBUG_H_
