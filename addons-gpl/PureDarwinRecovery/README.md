@@ -17,7 +17,7 @@ It runs in two places:
 | File | What it does |
 |---|---|
 | `build.sh` | Gets the exact commit, changes the names, builds the app, and puts its complete source inside it |
-| `brand.py` | The changes. All of them are names, texts and icons, except that a startup volume called PureDarwin is accepted like one called Gravity. Each changed file gets a line that says so |
+| `brand.py` | The changes. All of them are names, texts and icons, except that it only looks for its fonts in the app itself, and that a startup volume called PureDarwin is accepted like one called Gravity. Each changed file gets a line that says so |
 
     addons-gpl/PureDarwinRecovery/build.sh AppIcon.icns OUTPUT_FOLDER
 

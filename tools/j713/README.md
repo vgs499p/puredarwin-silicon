@@ -62,7 +62,7 @@ have Firefox in it (its name has rules of its own). Work through this list:
 4. `python3 tools/j713/pdm4.py pack out-j713/PureDarwin-v1 out-j713` makes the one file for GitHub. It refuses a kernel with
    the add-on. Look through what is in it for anything private.
 5. Upload the file, the source archive and the installer app (`PureDarwin-Installer.zip`) to a release with that tag. Only
-   then add what `pack` printed to the top of [releases.json](releases.json): that is what makes the app offer it.
+   then add what `pack` printed to the top of [releases.json](releases.json): that is what makes the app offer it. The address of the app in the front page has the version in it too.
 
 ## Try a change without reinstalling
 

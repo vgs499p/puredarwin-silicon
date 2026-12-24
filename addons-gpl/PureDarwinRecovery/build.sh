@@ -43,6 +43,7 @@ done
 /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile logo.icns" -c "Delete :NSLocalNetworkUsageDescription" "$plist"
 # signed outside the bundle: the installer adds its own files next to the program later, so there is no seal over them
 cp "$app/Contents/MacOS/gravity-installer" "$work/sign-me"
+strip -S "$work/sign-me"        # its debug notes name the building Mac's folders
 codesign --force --sign - --identifier org.puredarwin.recovery "$work/sign-me"
 mv "$work/sign-me" "$app/Contents/MacOS/gravity-installer"
 "$app/Contents/MacOS/gravity-installer" --version

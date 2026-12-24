@@ -38,6 +38,10 @@ EDITS = {       # file: [(old, new)], each exactly once
         ("This board\u2019s installation and hardware support still require device qualification.",
          "PureDarwin is an experiment. Keep a backup of macOS."),
     ],
+    "GravityInstaller/InstallerTheme.swift": [       # it would put the building Mac's home folder into the program
+        ('URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()'
+         '.appendingPathComponent("Resources/fonts")', 'resources.appendingPathComponent("fonts")'),
+    ],
     "GravityInstaller/TerminalClient.swift": [
         ("\n    Gravity Linux Installer\n", "\n    PureDarwin Installer\n"),
     ],

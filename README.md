@@ -65,11 +65,11 @@ Mac yet, only made-up disks in tests. If you want to be among the first, have a 
    17 GB free.
 2. Get the installer app. In Terminal:
 
-       curl -fL https://github.com/vgs499p/puredarwin-silicon/releases/latest/download/PureDarwin-Installer.zip -o /tmp/pd.zip && ditto -x -k /tmp/pd.zip ~/Applications && open ~/Applications/"PureDarwin Installer.app"
+       curl -fL https://github.com/vgs499p/puredarwin-silicon/releases/download/v35.1/PureDarwin-Installer.zip -o /tmp/pd.zip && ditto -x -k /tmp/pd.zip ~/Applications && open ~/Applications/"PureDarwin Installer.app"
 
    It is not signed with an Apple developer account, so macOS blocks it if you download it with a browser.
 3. Press **Download**. It gets the newest PureDarwin from [the releases](https://github.com/vgs499p/puredarwin-silicon/releases),
-   about 0.5 GB, and checks every file.
+   about 0.35 GB, and checks every file.
 4. Press **Install**. It makes room next to macOS and adds PureDarwin.
 5. Shut down, hold the power button and choose PureDarwin. A window in Recovery does the last step.
 
